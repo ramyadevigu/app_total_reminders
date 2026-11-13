@@ -12,6 +12,11 @@ import '../../features/reminders/services/reminder_storage.dart';
 import '../../services/ui_sound_service.dart';
 import '../../theme/app_design_tokens.dart';
 import '../../widgets/app_navigation_drawer.dart';
+import 'models/my_day_task.dart';
+import 'services/my_day_task_storage.dart';
+import 'widgets/circular_task_checkbox.dart';
+import 'widgets/my_day_task_composer.dart';
+import 'widgets/my_day_task_detail_sheet.dart';
 
 class MyDayScreen extends StatefulWidget {
   const MyDayScreen({
@@ -45,8 +50,11 @@ class _MyDayScreenState extends State<MyDayScreen> {
   late final ReminderStorage _storage;
   late final NoteWorkspaceStorage _workspaceStorage;
   final RecurrenceService _recurrenceService = RecurrenceService();
+  final MyDayTaskStorage _myDayTaskStorage = MyDayTaskStorage();
   late Future<void> _loadFuture;
   List<Reminder> _reminders = [];
+  List<MyDayTask> _myDayTasks = [];
+  bool _composerVisible = false;
   Set<String> _completedOccurrences = {};
   Set<String> _inProgressOccurrences = {};
   Map<String, List<String>> _taskOrder = {};
@@ -73,6 +81,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
       final order = _readOrder(preferences.getString(_orderKey));
       final priorities = _readPriorities(preferences.getString(_priorityKey));
       final reminders = await _storage.getReminders();
+      final myDayTasks = await _myDayTaskStorage.loadTasks();
       final notebooks = await _workspaceStorage.loadWorkspace();
       final noteSources = <String, _NoteSource>{};
       for (final notebook in notebooks) {
@@ -90,6 +99,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
       if (!mounted) return;
       setState(() {
         _reminders = reminders;
+        _myDayTasks = myDayTasks;
         _completedOccurrences = completed;
         _inProgressOccurrences = inProgress;
         _taskOrder = order;
@@ -295,13 +305,215 @@ class _MyDayScreenState extends State<MyDayScreen> {
     if (!saved) throw StateError('Unable to save $key.');
   }
 
-  Future<void> _openTaskEditor({Reminder? reminder}) async {
-    final today = _today;
+  Future<void> _createTask({
+    required String title,
+    DateTime? dueDate,
+    int? priority,
+  }) async {
+    final now = DateTime.now();
+    final task = MyDayTask(
+      id: now.microsecondsSinceEpoch.toString(),
+      title: title,
+      createdAt: now,
+      dueDate: dueDate,
+      priority: priority,
+    );
+    await _updateMyDayTasks([..._myDayTasks, task]);
+  }
+
+  Future<void> _setMyDayTaskCompleted(MyDayTask task, bool completed) async {
+    final saved = await _updateMyDayTasks([
+      for (final item in _myDayTasks)
+        if (item.id == task.id)
+          item.copyWith(
+            completedAt: completed ? DateTime.now() : null,
+            clearCompletedAt: !completed,
+          )
+        else
+          item,
+    ]);
+    if (saved) UiSoundService.instance.play();
+  }
+
+  Future<void> _deleteMyDayTask(MyDayTask task) => _updateMyDayTasks([
+    for (final item in _myDayTasks)
+      if (item.id != task.id) item,
+  ]);
+
+  Future<void> _openMyDayTaskDetails(MyDayTask task) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => MyDayTaskDetailSheet(
+        task: task,
+        today: _today,
+        onChanged: (updated) {
+          _updateMyDayTasks([
+            for (final item in _myDayTasks)
+              if (item.id == updated.id) updated else item,
+          ]);
+        },
+      ),
+    );
+  }
+
+  Future<void> _openReminderDetails(
+    Reminder reminder,
+    DateTime day,
+    _TaskStatus status,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final priority = _priorities[reminder.id];
+    final description = reminder.description?.trim();
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.md,
+            AppSpacing.lg,
+            AppSpacing.lg,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                reminder.title,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              _buildDetailLine(
+                context,
+                'Status',
+                _buildStatusLabel(context, status),
+              ),
+              _buildDetailLine(
+                context,
+                'Priority',
+                Text(
+                  priority == null
+                      ? 'None'
+                      : switch (priority) {
+                          3 => 'High',
+                          2 => 'Normal',
+                          _ => 'Low',
+                        },
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              _buildDetailLine(
+                context,
+                'Time',
+                Text(
+                  MaterialLocalizations.of(context).formatTimeOfDay(
+                    TimeOfDay.fromDateTime(_localDate(reminder.dateTime)),
+                  ),
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              _buildDetailLine(
+                context,
+                'Repeat',
+                Text(
+                  _repeatLabel(reminder.recurrenceRule.type),
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              _buildDetailLine(
+                context,
+                'Notes',
+                Text(
+                  description == null || description.isEmpty
+                      ? 'No notes'
+                      : description,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: description == null || description.isEmpty
+                        ? colors.onSurfaceVariant
+                        : colors.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () {
+                    Navigator.of(sheetContext).pop();
+                    _openTaskEditor(reminder: reminder);
+                  },
+                  icon: const Icon(Icons.edit_rounded),
+                  label: const Text('Edit task'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDetailLine(BuildContext context, String label, Widget value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xxs),
+          value,
+        ],
+      ),
+    );
+  }
+
+  String _repeatLabel(RecurrenceType type) => switch (type) {
+    RecurrenceType.none => 'Does not repeat',
+    RecurrenceType.daily => 'Daily',
+    RecurrenceType.weekly => 'Weekly',
+    RecurrenceType.monthly => 'Monthly',
+    RecurrenceType.yearly => 'Yearly',
+  };
+
+  Future<bool> _updateMyDayTasks(List<MyDayTask> updated) async {
+    final previous = _myDayTasks;
+    setState(() => _myDayTasks = updated);
+    try {
+      await _myDayTaskStorage.saveTasks(updated);
+      return true;
+    } on Object catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'My Day task save',
+        ),
+      );
+      if (!mounted) return false;
+      setState(() => _myDayTasks = previous);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('My Day task could not be saved.')),
+      );
+      return false;
+    }
+  }
+
+  Future<void> _openTaskEditor({required Reminder reminder}) async {
     final result = await Navigator.of(context).push<Reminder>(
       MaterialPageRoute<Reminder>(
         builder: (_) => AddReminderScreen(
           reminder: reminder,
-          initialDate: reminder == null ? today : null,
           navigationDrawer: widget.navigationDrawer,
         ),
       ),
@@ -502,14 +714,23 @@ class _MyDayScreenState extends State<MyDayScreen> {
   Widget _buildContent(BuildContext context, DateTime now) {
     final today = _today;
     final plan = _buildPlan(today);
-    final total = plan.planned.length;
     final planned = [
       for (final reminder in plan.planned)
         (reminder: reminder, status: _statusFor(reminder, today)),
     ];
-    final done = planned
+    final reminderDone = planned
         .where((item) => item.status == _TaskStatus.completed)
         .length;
+    final myDayActive = _myDayTasks.where((task) => !task.isCompleted).toList();
+    final myDayCompleted = [
+      for (final task in _myDayTasks)
+        if (task.completedAt != null &&
+            _dayKey(_localDate(task.completedAt!)) == _dayKey(today))
+          task,
+    ];
+    final total =
+        plan.planned.length + myDayActive.length + myDayCompleted.length;
+    final done = reminderDone + myDayCompleted.length;
     final active = [
       for (final item in planned)
         if (item.status != _TaskStatus.completed) item.reminder,
@@ -538,15 +759,18 @@ class _MyDayScreenState extends State<MyDayScreen> {
               active: active,
               completedTasks: completedTasks,
               totalPlanned: total,
+              myDayActive: myDayActive,
+              myDayCompleted: myDayCompleted,
             )
           else
             _buildBoard(
               context,
               today: today,
               planned: plan.planned,
+              myDayTasks: [...myDayActive, ...myDayCompleted],
             ),
           const SizedBox(height: AppSpacing.lg),
-          _buildAddTaskButton(context),
+          _buildAddTaskRow(context),
         ] else
           _buildEmptyState(context),
       ],
@@ -650,6 +874,8 @@ class _MyDayScreenState extends State<MyDayScreen> {
     required List<Reminder> active,
     required List<Reminder> completedTasks,
     required int totalPlanned,
+    required List<MyDayTask> myDayActive,
+    required List<MyDayTask> myDayCompleted,
   }) {
     final colors = Theme.of(context).colorScheme;
     return Column(
@@ -657,7 +883,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
       children: [
         _buildSectionHeading(context, 'Today'),
         const SizedBox(height: AppSpacing.xs),
-        if (active.isEmpty)
+        if (active.isEmpty && myDayActive.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
             child: Text(
@@ -669,7 +895,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
               ),
             ),
           )
-        else
+        else if (active.isNotEmpty)
           ReorderableListView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -688,6 +914,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
               reorderIndex: index,
             ),
           ),
+        for (final task in myDayActive) _buildMyDayTaskRow(context, task, today),
         if (plan.overdue.isNotEmpty) ...[
           const SizedBox(height: AppSpacing.xl),
           _buildSectionHeading(context, 'Overdue'),
@@ -700,7 +927,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
               isOverdue: true,
             ),
         ],
-        if (completedTasks.isNotEmpty) ...[
+        if (completedTasks.isNotEmpty || myDayCompleted.isNotEmpty) ...[
           const SizedBox(height: AppSpacing.xl),
           InkWell(
             borderRadius: BorderRadius.circular(AppRadius.control),
@@ -722,15 +949,18 @@ class _MyDayScreenState extends State<MyDayScreen> {
                   const SizedBox(width: AppSpacing.xs),
                   _buildSectionHeading(
                     context,
-                    'Completed (${completedTasks.length})',
+                    'Completed (${completedTasks.length + myDayCompleted.length})',
                   ),
                 ],
               ),
             ),
           ),
-          if (_completedExpanded)
+          if (_completedExpanded) ...[
             for (final reminder in completedTasks)
               _buildGridRow(context, reminder, _homeDay(reminder, today)),
+            for (final task in myDayCompleted)
+              _buildMyDayTaskRow(context, task, today),
+          ],
         ],
       ],
     );
@@ -758,13 +988,14 @@ class _MyDayScreenState extends State<MyDayScreen> {
       ),
       child: Row(
         children: [
-          Checkbox(
+          CircularTaskCheckbox(
             key: ValueKey('my-day-checkbox-${reminder.id}-${_dayKey(day)}'),
             value: completed,
+            semanticLabel: reminder.title,
             onChanged: (checked) => _setTaskStatus(
               reminder,
               day,
-              checked == true ? _TaskStatus.completed : _TaskStatus.notStarted,
+              checked ? _TaskStatus.completed : _TaskStatus.notStarted,
             ),
           ),
           Expanded(
@@ -863,6 +1094,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
     BuildContext context, {
     required DateTime today,
     required List<Reminder> planned,
+    required List<MyDayTask> myDayTasks,
   }) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -875,6 +1107,10 @@ class _MyDayScreenState extends State<MyDayScreen> {
               [
                 for (final reminder in planned)
                   if (_statusFor(reminder, today) == status) reminder,
+              ],
+              [
+                for (final task in myDayTasks)
+                  if (_myDayStatus(task) == status) task,
               ],
             ),
         ];
@@ -914,6 +1150,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
     _TaskStatus status,
     DateTime today,
     List<Reminder> tasks,
+    List<MyDayTask> myDayTasks,
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -960,7 +1197,7 @@ class _MyDayScreenState extends State<MyDayScreen> {
                 ],
               ),
               const SizedBox(height: AppSpacing.sm),
-              if (tasks.isEmpty)
+              if (tasks.isEmpty && myDayTasks.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
                   child: Text(
@@ -977,6 +1214,11 @@ class _MyDayScreenState extends State<MyDayScreen> {
                     padding: const EdgeInsets.only(bottom: AppSpacing.xs),
                     child: _buildBoardCard(context, reminder, today, status),
                   ),
+              for (final task in myDayTasks)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                  child: _buildMyDayBoardCard(context, task),
+                ),
             ],
           ),
         );
@@ -1082,6 +1324,10 @@ class _MyDayScreenState extends State<MyDayScreen> {
       icon: const Icon(Icons.more_horiz_rounded),
       onSelected: (action) => action(),
       itemBuilder: (context) => [
+        PopupMenuItem(
+          value: () => _openReminderDetails(reminder, day, status),
+          child: const Text('Details'),
+        ),
         PopupMenuItem(
           value: () => _openTaskEditor(reminder: reminder),
           child: const Text('Edit'),
@@ -1197,33 +1443,175 @@ class _MyDayScreenState extends State<MyDayScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.xl),
-          _buildAddTaskButton(context),
+          _buildAddTaskRow(context),
         ],
       ),
     );
   }
 
-  Widget _buildAddTaskButton(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton.filledTonal(
-          key: const ValueKey('my-day-add-task'),
-          tooltip: 'Add a task',
-          onPressed: () {
-            UiSoundService.instance.play();
-            _openTaskEditor();
-          },
-          icon: const Icon(Icons.add_rounded),
-          style: IconButton.styleFrom(
-            fixedSize: const Size.square(48),
-            shape: const CircleBorder(),
+  Widget _buildAddTaskRow(BuildContext context) {
+    if (_composerVisible) {
+      return MyDayTaskComposer(
+        today: _today,
+        onSubmit: _createTask,
+        onCancel: () => setState(() => _composerVisible = false),
+      );
+    }
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+        key: const ValueKey('my-day-add-task'),
+        onPressed: () {
+          UiSoundService.instance.play();
+          setState(() => _composerVisible = true);
+        },
+        icon: Icon(Icons.add_rounded, color: colors.primary),
+        label: Text(
+          'Add a task',
+          style: theme.textTheme.labelLarge?.copyWith(color: colors.primary),
+        ),
+      ),
+    );
+  }
+
+  _TaskStatus _myDayStatus(MyDayTask task) =>
+      task.isCompleted ? _TaskStatus.completed : _TaskStatus.notStarted;
+
+  Widget _buildMyDayTaskRow(
+    BuildContext context,
+    MyDayTask task,
+    DateTime today,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final completed = task.isCompleted;
+    final dueDate = task.dueDate;
+    final isOverdue =
+        !completed &&
+        dueDate != null &&
+        DateTime(dueDate.year, dueDate.month, dueDate.day).isBefore(today);
+
+    return DecoratedBox(
+      key: ValueKey('my-day-task-${task.id}'),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+      ),
+      child: Row(
+        children: [
+          CircularTaskCheckbox(
+            key: ValueKey('my-day-checkbox-${task.id}'),
+            value: completed,
+            semanticLabel: task.title,
+            onChanged: (checked) => _setMyDayTaskCompleted(task, checked),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    task.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: completed
+                          ? colors.onSurfaceVariant
+                          : colors.onSurface,
+                      decoration: completed
+                          ? TextDecoration.lineThrough
+                          : null,
+                    ),
+                  ),
+                  if (dueDate != null) ...[
+                    const SizedBox(height: AppSpacing.xxs),
+                    Text(
+                      MaterialLocalizations.of(
+                        context,
+                      ).formatMediumDate(dueDate),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: isOverdue
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (task.priority != null) _buildPriorityFlag(task.priority!, colors),
+          _buildMyDayTaskMenu(task),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMyDayBoardCard(BuildContext context, MyDayTask task) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final completed = task.isCompleted;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.xs,
+        AppSpacing.xs,
+        AppSpacing.xxs,
+        AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(AppRadius.compactCard),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          CircularTaskCheckbox(
+            value: completed,
+            semanticLabel: task.title,
+            onChanged: (checked) => _setMyDayTaskCompleted(task, checked),
+          ),
+          const SizedBox(width: AppSpacing.xs),
+          Expanded(
+            child: Text(
+              task.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w500,
+                color: completed ? colors.onSurfaceVariant : colors.onSurface,
+                decoration: completed ? TextDecoration.lineThrough : null,
+              ),
+            ),
+          ),
+          if (task.priority != null) _buildPriorityFlag(task.priority!, colors),
+          _buildMyDayTaskMenu(task),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMyDayTaskMenu(MyDayTask task) {
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Task options',
+      icon: const Icon(Icons.more_horiz_rounded),
+      onSelected: (action) => action(),
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: () => _openMyDayTaskDetails(task),
+          child: const Text('Details'),
+        ),
+        PopupMenuItem(
+          value: () => _setMyDayTaskCompleted(task, !task.isCompleted),
+          child: Text(
+            task.isCompleted ? 'Mark as not completed' : 'Mark as completed',
           ),
         ),
-        const SizedBox(width: AppSpacing.xs),
-        Text(
-          'Add new task',
-          style: Theme.of(context).textTheme.labelLarge,
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: () => _deleteMyDayTask(task),
+          child: const Text('Delete'),
         ),
       ],
     );

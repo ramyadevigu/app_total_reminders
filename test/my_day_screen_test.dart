@@ -1,23 +1,48 @@
 import 'dart:convert';
 
+import 'package:app_smarana/features/my_day/models/my_day_task.dart';
 import 'package:app_smarana/features/my_day/my_day_screen.dart';
+import 'package:app_smarana/features/my_day/services/my_day_task_storage.dart';
+import 'package:app_smarana/features/my_day/widgets/circular_task_checkbox.dart';
 import 'package:app_smarana/features/notes/models/note_workspace_models.dart';
 import 'package:app_smarana/features/notes/services/note_workspace_storage.dart';
 import 'package:app_smarana/features/reminders/models/reminder.dart';
 import 'package:app_smarana/features/reminders/services/reminder_storage.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers/fake_reminder_notification_scheduler.dart';
 
+bool _checkboxValue(WidgetTester tester) =>
+    tester.widget<CircularTaskCheckbox>(find.byType(CircularTaskCheckbox)).value;
+
 void main() {
-  testWidgets('My Day add task uses a circular add control', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final storage = ReminderStorage(
-      notificationScheduler: FakeReminderNotificationScheduler(),
+  test('MyDayTask round-trips notes and checklist through JSON', () {
+    final task = MyDayTask(
+      id: 'task-1',
+      title: 'Plan trip',
+      createdAt: DateTime(2026, 10, 8),
+      notes: 'Pack light',
+      checklist: const [
+        MyDayChecklistItem(id: 'c1', title: 'Passport', completed: true),
+        MyDayChecklistItem(id: 'c2', title: 'Charger', completed: false),
+      ],
     );
 
+    final decoded = MyDayTask.fromJson(
+      jsonDecode(jsonEncode(task.toJson())) as Map<String, dynamic>,
+    );
+
+    expect(decoded.notes, 'Pack light');
+    expect(decoded.checklist.length, 2);
+    expect(decoded.checklist.first.title, 'Passport');
+    expect(decoded.checklist.first.completed, isTrue);
+    expect(decoded.checklist.last.completed, isFalse);
+  });
+
+  Future<void> pumpMyDay(WidgetTester tester, ReminderStorage storage) async {
     await tester.pumpWidget(
       MaterialApp(
         home: MyDayScreen(
@@ -29,12 +54,95 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
 
-    final addButton = tester.widget<IconButton>(
-      find.byKey(const ValueKey('my-day-add-task')),
+  testWidgets('add a task opens an inline focused composer', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = ReminderStorage(
+      notificationScheduler: FakeReminderNotificationScheduler(),
     );
-    expect(addButton.style?.shape?.resolve({}), isA<CircleBorder>());
-    expect(addButton.tooltip, 'Add a task');
+    await pumpMyDay(tester, storage);
+
+    await tester.tap(find.byKey(const ValueKey('my-day-add-task')));
+    await tester.pumpAndSettle();
+
+    final input = tester.widget<TextField>(
+      find.byKey(const ValueKey('my-day-task-input')),
+    );
+    expect(input.decoration?.hintText, 'Enter a task');
+    expect(input.focusNode?.hasFocus, isTrue);
+    expect(find.byKey(const ValueKey('my-day-add-task')), findsNothing);
+  });
+
+  testWidgets('Enter saves an inline task without creating a reminder', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = ReminderStorage(
+      notificationScheduler: FakeReminderNotificationScheduler(),
+    );
+    await pumpMyDay(tester, storage);
+
+    await tester.tap(find.byKey(const ValueKey('my-day-add-task')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('my-day-task-input')),
+      'Plan the week',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Plan the week'), findsOneWidget);
+    expect(await storage.getReminders(), isEmpty);
+    final saved = await MyDayTaskStorage().loadTasks();
+    expect(saved.single.title, 'Plan the week');
+    expect(saved.single.isCompleted, isFalse);
+  });
+
+  testWidgets('Escape cancels the inline composer', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = ReminderStorage(
+      notificationScheduler: FakeReminderNotificationScheduler(),
+    );
+    await pumpMyDay(tester, storage);
+
+    await tester.tap(find.byKey(const ValueKey('my-day-add-task')));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('my-day-task-input')), findsNothing);
+    expect(find.byKey(const ValueKey('my-day-add-task')), findsOneWidget);
+    expect(await MyDayTaskStorage().loadTasks(), isEmpty);
+  });
+
+  testWidgets('a completed my-day task can be marked incomplete', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await MyDayTaskStorage().saveTasks([
+      MyDayTask(
+        id: 'done-task',
+        title: 'Water plants',
+        createdAt: DateTime(2026, 10, 8, 6),
+        completedAt: DateTime(2026, 10, 8, 7),
+      ),
+    ]);
+    final storage = ReminderStorage(
+      notificationScheduler: FakeReminderNotificationScheduler(),
+    );
+    await pumpMyDay(tester, storage);
+
+    await tester.tap(find.text('Completed (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CircularTaskCheckbox));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<CircularTaskCheckbox>(find.byType(CircularTaskCheckbox)).value,
+      isFalse,
+    );
+    expect((await MyDayTaskStorage().loadTasks()).single.isCompleted, isFalse);
   });
 
   testWidgets('completes and persists a daily task occurrence', (tester) async {
@@ -61,11 +169,11 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: screen));
     await tester.pumpAndSettle();
     expect(find.text('Review plans'), findsOneWidget);
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+    expect(_checkboxValue(tester), isFalse);
 
-    await tester.tap(find.byType(Checkbox));
+    await tester.tap(find.byType(CircularTaskCheckbox));
     await tester.pumpAndSettle();
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(_checkboxValue(tester), isTrue);
     expect((await storage.getReminders()).single.isCompleted, isFalse);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -74,7 +182,7 @@ void main() {
     expect(find.text('Completed (1)'), findsOneWidget);
     await tester.tap(find.text('Completed (1)'));
     await tester.pumpAndSettle();
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(_checkboxValue(tester), isTrue);
   });
 
   testWidgets('in-progress status survives switching to Board view', (
@@ -140,12 +248,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byType(Checkbox));
+    await tester.tap(find.byType(CircularTaskCheckbox));
     await tester.pumpAndSettle();
 
     expect((await storage.getReminders()).single.isCompleted, isTrue);
     expect(scheduler.operations.last, 'cancel:one-time-task');
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
+    expect(_checkboxValue(tester), isTrue);
   });
 
   testWidgets('overdue reminders can be carried to today', (tester) async {
