@@ -1,4 +1,3 @@
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
 import '../../../theme/app_design_tokens.dart';
@@ -26,9 +25,6 @@ class _AuthenticationGateState extends State<AuthenticationGate> {
   void initState() {
     super.initState();
     _authenticationState = widget.authenticationState;
-    if (_authenticationState == null && Firebase.apps.isNotEmpty) {
-      _authenticationState = _createAuthenticationState();
-    }
   }
 
   Stream<bool> _createAuthenticationState() =>

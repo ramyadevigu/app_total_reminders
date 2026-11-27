@@ -99,6 +99,31 @@ void main() {
     expect(todayAfterSelection.border!.top.color, colors.primary);
   });
 
+  testWidgets('dark month selected date uses a high contrast surface', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: CalendarScreen(
+          storage: storage,
+          clock: () => now,
+          viewMode: CalendarViewMode.month,
+        ),
+      ),
+    );
+    await _pumpFrames(tester);
+
+    final selectedDecoration =
+        tester
+                .widget<AnimatedContainer>(
+                  find.byKey(const ValueKey('calendar-day-cell-2026-9-29')),
+                )
+                .decoration!
+            as BoxDecoration;
+    expect(selectedDecoration.color, const Color(0xFFF7F8FA));
+  });
+
   testWidgets('renders the month layout when selected', (tester) async {
     await _pumpCalendar(
       tester,
@@ -131,8 +156,17 @@ void main() {
     ]);
     await _pumpCalendar(tester, () => now, visibilityStorage);
 
-    expect(find.text('Daily reminder'), findsOneWidget);
-    expect(find.text('Weekly reminder'), findsNothing);
+    expect(find.text('Daily reminder'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('calendar-month-reminder-initials-daily')),
+      findsWidgets,
+    );
+    final dailyCircle = find
+        .byKey(const ValueKey('calendar-month-reminder-initials-daily'))
+        .first;
+    expect(tester.getSize(dailyCircle).width, greaterThanOrEqualTo(10));
+    expect(tester.getSize(dailyCircle).width, lessThanOrEqualTo(18));
+    expect(find.text('Weekly reminder'), findsWidgets);
     expect(
       tester
           .widget<Semantics>(
@@ -141,6 +175,100 @@ void main() {
           .properties
           .label,
       contains('2 reminders'),
+    );
+  });
+
+  testWidgets(
+    'month view names non-daily reminders and circles frequent ones',
+    (tester) async {
+      final indicatorStorage = _TestReminderStorage([
+        _reminder(
+          id: 'once',
+          title: 'Dentist Visit',
+          dateTime: DateTime(2026, 9, 30, 8),
+        ),
+        _reminder(
+          id: 'daily',
+          title: 'Drink Water',
+          dateTime: DateTime(2026, 9, 28, 9),
+          type: RecurrenceType.daily,
+        ),
+        _reminder(
+          id: 'three-times',
+          title: 'Morning Workout',
+          dateTime: DateTime(2026, 9, 28, 10),
+          type: RecurrenceType.weekly,
+          weekdays: const [
+            DateTime.monday,
+            DateTime.wednesday,
+            DateTime.friday,
+          ],
+        ),
+        _reminder(
+          id: 'twice',
+          title: 'Team Sync',
+          dateTime: DateTime(2026, 9, 28, 11),
+          type: RecurrenceType.weekly,
+          weekdays: const [DateTime.monday, DateTime.thursday],
+        ),
+      ]);
+      await _pumpCalendar(tester, () => now, indicatorStorage);
+
+      expect(
+        find.byKey(const ValueKey('calendar-month-reminder-name-once')),
+        findsOneWidget,
+      );
+      expect(find.text('Dentist Visit'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('calendar-month-reminder-name-twice')),
+        findsWidgets,
+      );
+      expect(find.text('Team Sync'), findsWidgets);
+      expect(
+        find.byKey(const ValueKey('calendar-month-reminder-initials-daily')),
+        findsWidgets,
+      );
+      expect(
+        find.byKey(
+          const ValueKey('calendar-month-reminder-initials-three-times'),
+        ),
+        findsWidgets,
+      );
+    },
+  );
+
+  testWidgets('month indicators reload when the reminder data changes', (
+    tester,
+  ) async {
+    final refreshRevision = ValueNotifier<int>(0);
+    addTearDown(refreshRevision.dispose);
+    final refreshStorage = _TestReminderStorage([
+      _reminder(
+        id: 'daily',
+        title: 'Drink Water',
+        dateTime: DateTime(2026, 9, 28, 9),
+        type: RecurrenceType.daily,
+      ),
+    ]);
+    await _pumpCalendar(
+      tester,
+      () => now,
+      refreshStorage,
+      refreshRevision: refreshRevision,
+    );
+
+    expect(
+      find.byKey(const ValueKey('calendar-month-reminder-initials-daily')),
+      findsWidgets,
+    );
+
+    refreshStorage.reminders.clear();
+    refreshRevision.value++;
+    await _pumpFrames(tester);
+
+    expect(
+      find.byKey(const ValueKey('calendar-month-reminder-initials-daily')),
+      findsNothing,
     );
   });
 
@@ -175,29 +303,9 @@ void main() {
     await _pumpFrames(tester);
     expect(find.byKey(const ValueKey('calendar-view-month')), findsOneWidget);
     expect(
-      tester
-          .widget<Text>(
-            find.byKey(const ValueKey('calendar-selected-day-count')),
-          )
-          .data,
-      '10 reminders',
+      find.byKey(const ValueKey('calendar-month-event-count-10')),
+      findsOneWidget,
     );
-    expect(find.text('05:00'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('14:00'),
-      200,
-      scrollable: find
-          .descendant(
-            of: find.byKey(const ValueKey('calendar-selected-day-events')),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    expect(find.text('14:00'), findsOneWidget);
-
-    await tester.tap(find.text('Crowded reminder 9'));
-    await _pumpFrames(tester);
-    expect(find.byKey(const ValueKey('title-field')), findsOneWidget);
   });
 
   testWidgets('day view shows an empty state without an hourly timeline', (
@@ -260,7 +368,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('calendar-timeline-threeDay')),
+      find.byKey(const ValueKey('calendar-reminders-threeDay')),
       findsOneWidget,
     );
     expect(
@@ -277,12 +385,73 @@ void main() {
       250,
       scrollable: find
           .descendant(
-            of: find.byKey(const ValueKey('calendar-timeline-threeDay')),
+            of: find.byKey(const ValueKey('calendar-reminders-threeDay')),
             matching: find.byType(Scrollable),
           )
-          .last,
+          .first,
     );
     expect(find.text('Tomorrow reminder'), findsOneWidget);
+    final title = tester.widget<Text>(find.text('Tomorrow reminder'));
+    expect(title.maxLines, 3);
+    expect(title.overflow, TextOverflow.ellipsis);
+    expect(find.text('10:00'), findsOneWidget);
+  });
+
+  testWidgets('3 Day header and navigation move by one selected day', (
+    tester,
+  ) async {
+    await _pumpCalendar(
+      tester,
+      () => now,
+      storage,
+      viewMode: CalendarViewMode.threeDay,
+    );
+
+    expect(find.text('Sep 28-30, 2026'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More calendar views'));
+    await tester.pumpAndSettle();
+    expect(find.text('Previous day'), findsOneWidget);
+    expect(find.text('Next day'), findsOneWidget);
+    await tester.tap(find.text('Next day'));
+    await _pumpFrames(tester);
+
+    expect(find.text('Sep 29-Oct 1, 2026'), findsOneWidget);
+    expect(
+      tester
+          .widget<Semantics>(
+            find.byKey(const ValueKey('calendar-timeline-date-2026-9-30')),
+          )
+          .properties
+          .selected,
+      isTrue,
+    );
+
+    await tester.tap(find.byTooltip('More calendar views'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Previous day'));
+    await _pumpFrames(tester);
+    expect(find.text('Sep 28-30, 2026'), findsOneWidget);
+
+    await tester.drag(
+      find.byKey(const ValueKey('calendar-three-day-swipe-region')),
+      const Offset(-160, 0),
+    );
+    await _pumpFrames(tester);
+    expect(find.text('Sep 29-Oct 1, 2026'), findsOneWidget);
+
+    await tester.drag(
+      find.byKey(const ValueKey('calendar-three-day-swipe-region')),
+      const Offset(160, 0),
+    );
+    await _pumpFrames(tester);
+    expect(find.text('Sep 28-30, 2026'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More calendar views'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Go to Today'));
+    await _pumpFrames(tester);
+    expect(find.text('Sep 28-30, 2026'), findsOneWidget);
   });
 
   testWidgets('month and week date selection stays in its view', (
@@ -294,14 +463,9 @@ void main() {
     await _pumpFrames(tester);
     expect(find.byKey(const ValueKey('calendar-view-month')), findsOneWidget);
     expect(
-      tester
-          .widget<Text>(
-            find.byKey(const ValueKey('calendar-selected-day-count')),
-          )
-          .data,
-      '1 reminder',
+      find.byKey(const ValueKey('calendar-selected-day-events')),
+      findsNothing,
     );
-    expect(find.text('10:00'), findsOneWidget);
     expect(find.text('Tomorrow reminder'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('calendar-view-selector')));
@@ -473,6 +637,13 @@ void main() {
     );
     expect(find.text('In 3 days'), findsOneWidget);
     expect(find.text('Tomorrow'), findsOneWidget);
+    final title = tester.widget<Text>(
+      find
+          .descendant(of: list, matching: find.text('Tomorrow countdown'))
+          .first,
+    );
+    expect(title.maxLines, 2);
+    expect(title.overflow, TextOverflow.ellipsis);
   });
 
   testWidgets('week view shows each date and its own stacked events', (
@@ -543,6 +714,12 @@ void main() {
       find.descendant(of: tuesday, matching: find.text('Wednesday event')),
       findsNothing,
     );
+    final title = tester.widget<Text>(
+      find.descendant(of: wednesday, matching: find.text('Wednesday event')),
+    );
+    expect(title.maxLines, 2);
+    expect(title.overflow, TextOverflow.ellipsis);
+    expect(find.text('10:00'), findsOneWidget);
   });
 
   testWidgets('week navigation and swipes preserve selected weekday', (
@@ -820,22 +997,16 @@ void main() {
   ) async {
     await _pumpCalendar(tester, () => now, storage);
 
-    await tester.tap(find.byKey(const ValueKey('calendar-select-date')));
-    await tester.pumpAndSettle();
-    Navigator.of(tester.element(find.byType(DatePickerDialog)))
-        .pop(DateTime(2027, 10, 2));
-    await _pumpFrames(tester);
-
     await tester.tap(find.byKey(const ValueKey('calendar-view-selector')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Year'));
     await tester.pumpAndSettle();
 
-    expect(find.text('2027'), findsOneWidget);
+    expect(find.text('2026'), findsOneWidget);
     expect(
       tester
           .widget<Semantics>(
-            find.byKey(const ValueKey('calendar-day-2027-10-2')),
+            find.byKey(const ValueKey('calendar-day-2026-9-29')),
           )
           .properties
           .selected,
@@ -848,16 +1019,14 @@ void main() {
   ) async {
     await _pumpCalendar(tester, () => now, storage);
 
-    expect(find.byKey(const ValueKey('calendar-empty-day')), findsOneWidget);
+    expect(find.byKey(const ValueKey('calendar-empty-day')), findsNothing);
     expect(
       find.byKey(const ValueKey('calendar-selected-day-events')),
       findsNothing,
     );
-    expect(find.text('You have a free day'), findsOneWidget);
-    expect(find.text('Take it easy'), findsOneWidget);
   });
 
-  testWidgets('month content scrolls on a short viewport', (tester) async {
+  testWidgets('month grid fills a short viewport', (tester) async {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     tester.view.physicalSize = const Size(360, 480);
@@ -867,14 +1036,50 @@ void main() {
 
     final monthView = find.byKey(const ValueKey('calendar-view-month'));
     expect(monthView, findsOneWidget);
-    final scrollable = find
-        .descendant(of: monthView, matching: find.byType(Scrollable))
-        .first;
+    expect(find.byType(SingleChildScrollView), findsNothing);
     expect(
-      tester.state<ScrollableState>(scrollable).position.maxScrollExtent,
-      greaterThan(0),
+      tester.getSize(find.byKey(const ValueKey('calendar-month-grid'))).height,
+      greaterThan(250),
     );
   });
+
+  testWidgets(
+    'month grid remains compact and controls fit at 200% text scale',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(320, 480);
+      tester.view.devicePixelRatio = 1;
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 480),
+            textScaler: TextScaler.linear(2),
+          ),
+          child: MaterialApp(
+            home: CalendarScreen(
+              storage: storage,
+              clock: () => now,
+              viewMode: CalendarViewMode.month,
+            ),
+          ),
+        ),
+      );
+      await _pumpFrames(tester);
+
+      expect(find.byKey(const ValueKey('calendar-month-grid')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey('calendar-day-marker-2026-9-29')),
+            )
+            .width,
+        lessThanOrEqualTo(12),
+      );
+    },
+  );
 
   testWidgets('navigates between months and returns to today', (tester) async {
     await _pumpCalendar(tester, () => now, storage);
@@ -937,7 +1142,7 @@ void main() {
       find.byKey(const ValueKey('calendar-month-grid')),
       const Offset(-260, 0),
     );
-    await _pumpFrames(tester);
+    await tester.pumpAndSettle();
 
     expect(find.text('October'), findsOneWidget);
   });
@@ -1119,27 +1324,36 @@ void main() {
     expect(tester.getSize(content).height, lessThan(expandedHeight));
   });
 
-  testWidgets('month heading opens date picker', (tester) async {
+  testWidgets('month heading opens the month picker and selects a month', (
+    tester,
+  ) async {
     await _pumpCalendar(tester, () => now, storage);
 
     await tester.tap(find.byKey(const ValueKey('calendar-select-date')));
     await tester.pumpAndSettle();
-    expect(find.byType(DatePickerDialog), findsOneWidget);
+    expect(find.byKey(const ValueKey('calendar-month-picker')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('calendar-month-tab-2026-10')),
+      findsOneWidget,
+    );
 
-    Navigator.of(tester.element(find.byType(DatePickerDialog)))
-        .pop(DateTime(2027, 9, 29));
+    await tester.tap(find.byKey(const ValueKey('calendar-month-tab-2026-10')));
     await _pumpFrames(tester);
 
-    expect(find.text('September'), findsOneWidget);
+    expect(find.text('October'), findsOneWidget);
     expect(
       tester
           .widget<Semantics>(
-            find.byKey(const ValueKey('calendar-day-2027-9-29')),
+            find.byKey(const ValueKey('calendar-day-2026-10-29')),
           )
           .properties
           .selected,
       isTrue,
     );
+
+    await tester.tap(find.byKey(const ValueKey('calendar-select-date')));
+    await _pumpFrames(tester);
+    expect(find.byKey(const ValueKey('calendar-month-picker')), findsNothing);
   });
 
   testWidgets('tapping a month date shows its selected-day agenda', (
@@ -1153,13 +1367,14 @@ void main() {
     expect(find.byKey(const ValueKey('calendar-view-month')), findsOneWidget);
     expect(
       tester
-          .widget<Text>(
-            find.byKey(const ValueKey('calendar-selected-day-count')),
+          .widget<Semantics>(
+            find.byKey(const ValueKey('calendar-day-2026-9-30')),
           )
-          .data,
-      '1 reminder',
+          .properties
+          .selected,
+      isTrue,
     );
-    expect(find.text('10:00'), findsOneWidget);
+    expect(find.text('Tomorrow reminder'), findsOneWidget);
   });
 
   testWidgets(
@@ -1171,14 +1386,7 @@ void main() {
       await tester.tap(monthDate);
       await _pumpFrames(tester);
       expect(find.byKey(const ValueKey('calendar-view-month')), findsOneWidget);
-      expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey('calendar-selected-day-count')),
-            )
-            .data,
-        '1 reminder',
-      );
+      expect(tester.widget<Semantics>(monthDate).properties.selected, isTrue);
       await tester.tap(find.byKey(const ValueKey('calendar-view-selector')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Day'));
@@ -1268,7 +1476,7 @@ void main() {
         matching: find.byType(FloatingActionButton),
       ),
     );
-    expect(addButton.shape, isA<CircleBorder>());
+    expect(addButton.shape, isA<RoundedRectangleBorder>());
     expect(find.byIcon(Icons.add_rounded), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('calendar-day-2026-9-30')));
@@ -1352,10 +1560,16 @@ Future<void> _pumpCalendar(
   DateTime Function() clock,
   ReminderStorage storage, {
   CalendarViewMode viewMode = CalendarViewMode.month,
+  ValueNotifier<int>? refreshRevision,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: CalendarScreen(storage: storage, clock: clock, viewMode: viewMode),
+      home: CalendarScreen(
+        storage: storage,
+        clock: clock,
+        viewMode: viewMode,
+        refreshRevision: refreshRevision,
+      ),
     ),
   );
   await _pumpFrames(tester);
@@ -1378,12 +1592,19 @@ Reminder _reminder({
   required DateTime dateTime,
   RecurrenceType type = RecurrenceType.none,
   int? dayOfWeek,
+  List<int> weekdays = const [],
+  int interval = 1,
 }) {
   return Reminder(
     id: id,
     title: title,
     dateTime: dateTime,
-    recurrenceRule: RecurrenceRule(type: type, dayOfWeek: dayOfWeek),
+    recurrenceRule: RecurrenceRule(
+      type: type,
+      dayOfWeek: dayOfWeek,
+      weekdays: weekdays,
+      interval: interval,
+    ),
     createdAt: DateTime(2026),
   );
 }

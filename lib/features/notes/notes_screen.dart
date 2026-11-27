@@ -641,7 +641,8 @@ class NotesScreenState extends State<NotesScreen> {
             key: const ValueKey('notes-filter-all'),
             label: const Text('All notes'),
             selected: _destination == _NotesDestination.notes && label == null,
-            onSelected: (_) => _selectFilterDestination(_NotesDestination.notes),
+            onSelected: (_) =>
+                _selectFilterDestination(_NotesDestination.notes),
           ),
           const SizedBox(width: 8),
           ChoiceChip(
@@ -666,7 +667,8 @@ class NotesScreenState extends State<NotesScreen> {
               avatar: const Icon(Icons.label_outline_rounded, size: 18),
               label: Text(_labelName(label)),
               selected: true,
-              onDeleted: () => _selectFilterDestination(_NotesDestination.notes),
+              onDeleted: () =>
+                  _selectFilterDestination(_NotesDestination.notes),
               deleteButtonTooltipMessage: 'Clear label filter',
             ),
           ],
@@ -738,7 +740,13 @@ class NotesScreenState extends State<NotesScreen> {
     bool startWithChecklist = false,
     bool pickImageOnOpen = false,
   }) async {
-    final notebook = _notebooks.firstWhere(isDefaultNotebook);
+    final notebook = _notebooks.where(isDefaultNotebook).isNotEmpty
+        ? _notebooks.firstWhere(isDefaultNotebook)
+        : (_notebooks.isNotEmpty ? _notebooks.first : null);
+    if (notebook == null) {
+      _showQuickCreateUnavailable('Create a notebook before adding a note.');
+      return;
+    }
     final now = DateTime.now();
     final note = NoteEntry(
       id: _id('note'),
@@ -854,7 +862,17 @@ class NotesScreenState extends State<NotesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final homeTheme = Theme.of(context);
+    final recentNotes = _recentNotes();
+    final homeAccent = recentNotes.isEmpty
+        ? NoteCardColor.standard
+        : recentNotes.first.note.color;
+    final homeBackground = Color.alphaBlend(
+      noteCardSurfaceColor(homeTheme, homeAccent).withValues(alpha: 0.35),
+      homeTheme.colorScheme.surface,
+    );
     return Scaffold(
+      backgroundColor: homeBackground,
       drawer: widget.useInternalNavigationDrawer
           ? widget.navigationDrawer ?? _buildNavigationDrawer(context)
           : null,

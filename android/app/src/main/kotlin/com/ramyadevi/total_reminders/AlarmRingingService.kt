@@ -51,17 +51,33 @@ class AlarmRingingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == null || action == ACTION_START) {
+            // Services started with startForegroundService must call startForeground promptly,
+            // even when the alarm turns out to be invalid, or Android throws and the app crashes.
+            promoteToForeground()
+        }
+
         val id = intent?.getIntExtra(AlarmScheduler.EXTRA_ALARM_ID, -1)
             ?.takeIf { it >= 0 }
             ?: AlarmScheduler.activeAlarmId(this)
         if (id == null) {
-            stopSelf(startId)
+            stopServiceSafely()
             return START_NOT_STICKY
         }
 
-        when (intent?.action) {
+        when (action) {
             ACTION_START, null -> {
-                startRinging(id)
+                try {
+                    startRinging(id)
+                } catch (error: IllegalStateException) {
+                    Log.e("TotalRemindersAlarm", "Unable to start alarm $id.", error)
+                    ringingId = null
+                    stopAudioAndVibration()
+                    releaseWakeLock()
+                    stopServiceSafely()
+                    return START_NOT_STICKY
+                }
                 return if (ringingId == id) START_STICKY else START_NOT_STICKY
             }
             ACTION_STOP -> finishAlarm(id, ACTION_STOP)
@@ -82,14 +98,14 @@ class AlarmRingingService : Service() {
 
     private fun startRinging(id: Int) {
         val encodedReminder = AlarmScheduler.reminderJson(this, id) ?: run {
-            stopSelf()
+            stopServiceSafely()
             return
         }
         val reminder = try {
             JSONObject(encodedReminder)
         } catch (error: JSONException) {
             Log.e("TotalRemindersAlarm", "Invalid reminder data for alarm $id.", error)
-            stopSelf()
+            stopServiceSafely()
             return
         }
         ringingId?.takeIf { it != id }?.let { previousId ->
@@ -136,14 +152,23 @@ class AlarmRingingService : Service() {
         ringingId = null
         if (stopService) {
             getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-            stopSelf()
+            stopServiceSafely()
         }
+    }
+
+    private fun promoteToForeground() {
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification(0, JSONObject()))
+    }
+
+    private fun stopServiceSafely() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
     }
 
     private fun buildNotification(id: Int, reminder: JSONObject): Notification {

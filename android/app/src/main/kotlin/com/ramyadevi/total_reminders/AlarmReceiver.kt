@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -29,10 +30,15 @@ class AlarmReceiver : BroadcastReceiver() {
             else -> return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent)
-        } else {
-            context.startService(serviceIntent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        } catch (error: IllegalStateException) {
+            // Android 12+ throws ForegroundServiceStartNotAllowedException when background starts are blocked.
+            Log.e("TotalRemindersAlarm", "Unable to start the alarm service for alarm $id.", error)
         }
     }
 }

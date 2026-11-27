@@ -8,6 +8,7 @@ class ProfileNameStore extends ChangeNotifier {
   static final instance = ProfileNameStore();
 
   static const _keyPrefix = 'appProfileName_';
+  static const localUserId = 'local_profile';
 
   final Future<SharedPreferences> Function() _getPreferences;
   final Map<String, String> _names = {};
@@ -15,7 +16,7 @@ class ProfileNameStore extends ChangeNotifier {
   final Set<String> _loadedUserIds = {};
 
   String nameFor({required String userId, required String googleName}) {
-    return _names[userId] ?? _fallbackName(googleName);
+    return _names[userId] ?? _fallbackName(googleName, userId: userId);
   }
 
   Future<void> load({
@@ -49,9 +50,10 @@ class ProfileNameStore extends ChangeNotifier {
     if (savedName?.isNotEmpty == true) {
       _names[userId] = savedName!;
     } else {
-      final initialName = _fallbackName(googleName);
+      final initialName = _fallbackName(googleName, userId: userId);
       _names[userId] = initialName;
-      if (initialName != 'Google account') {
+      if (initialName != 'Google account' &&
+          initialName != 'Local profile') {
         final saved = await preferences.setString(
           '$_keyPrefix$userId',
           initialName,
@@ -88,8 +90,11 @@ class ProfileNameStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  String _fallbackName(String googleName) {
+  String _fallbackName(String googleName, {required String userId}) {
     final trimmedName = googleName.trim();
-    return trimmedName.isEmpty ? 'Google account' : trimmedName;
+    if (trimmedName.isNotEmpty) {
+      return trimmedName;
+    }
+    return userId == localUserId ? 'Local profile' : 'Google account';
   }
 }

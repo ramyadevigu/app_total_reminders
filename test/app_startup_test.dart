@@ -11,4 +11,28 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(Image), findsNothing);
   });
+
+  test(
+    'Firebase initialization is limited to the configured Android target',
+    () {
+      expect(
+        shouldInitializeFirebase(isWeb: true, platform: TargetPlatform.android),
+        isFalse,
+      );
+      expect(
+        shouldInitializeFirebase(
+          isWeb: false,
+          platform: TargetPlatform.windows,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldInitializeFirebase(
+          isWeb: false,
+          platform: TargetPlatform.android,
+        ),
+        isTrue,
+      );
+    },
+  );
 }

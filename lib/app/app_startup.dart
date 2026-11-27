@@ -1,4 +1,5 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../firebase_options.dart';
@@ -48,9 +49,9 @@ class _AppStartupState extends State<AppStartup> {
         if (snapshot.hasError) {
           return MaterialApp(
             debugShowCheckedModeBanner: false,
-          theme: buildLightTheme(),
-          home: _StartupErrorScreen(onRetry: _retryInitialization),
-        );
+            theme: buildLightTheme(),
+            home: _StartupErrorScreen(onRetry: _retryInitialization),
+          );
         }
 
         return MaterialApp(
@@ -111,10 +112,24 @@ class _StartupErrorScreen extends StatelessWidget {
 
 Future<_AppStartupConfiguration> _initializeApplication() async {
   try {
-    if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
+    if (Firebase.apps.isEmpty &&
+        shouldInitializeFirebase(
+          isWeb: kIsWeb,
+          platform: defaultTargetPlatform,
+        )) {
+      try {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      } on Object catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'optional Firebase initialization',
+          ),
+        );
+      }
     }
 
     const themePreferenceStore = ThemePreferenceStore();
@@ -144,6 +159,13 @@ Future<_AppStartupConfiguration> _initializeApplication() async {
     );
     rethrow;
   }
+}
+
+bool shouldInitializeFirebase({
+  required bool isWeb,
+  required TargetPlatform platform,
+}) {
+  return !isWeb && platform == TargetPlatform.android;
 }
 
 class _AppStartupConfiguration {

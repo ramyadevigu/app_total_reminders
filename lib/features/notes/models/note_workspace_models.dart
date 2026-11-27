@@ -60,7 +60,7 @@ enum NoteCardColor {
   mint,
 }
 
-enum NoteTextColor { defaultText, charcoal, blue, green, red, purple }
+enum NoteTextColor { defaultText, charcoal, blue, green, white, purple }
 
 enum NoteProjectPriority { low, medium, high }
 
@@ -443,6 +443,10 @@ class NoteEntry {
 NoteTextColor _readNoteTextColor(Object? value) {
   if (value is! String) {
     return NoteTextColor.defaultText;
+  }
+  // 'red' was renamed to 'white'; keep older notes readable.
+  if (value == 'red') {
+    return NoteTextColor.white;
   }
   return NoteTextColor.values.firstWhere(
     (color) => color.name == value,

@@ -9,23 +9,22 @@ import '../features/notes/notes_screen.dart';
 import '../features/my_day/my_day_screen.dart';
 import '../features/notes/models/note_workspace_models.dart';
 import '../features/auth/services/google_auth_service.dart';
-import '../features/auth/screens/login_screen.dart';
 import '../features/auth/screens/profile_screen.dart';
+import '../features/backup/services/drive_backup_service.dart';
 import '../features/notes/services/note_workspace_storage.dart';
 import '../features/reminders/screens/add_reminder_screen.dart';
 import '../features/reminders/screens/alarm_ringing_screen.dart';
 import '../features/reminders/models/reminder.dart';
 import '../features/reminders/services/reminder_storage.dart';
-import '../features/reminders/reminders_screen.dart';
 import '../features/settings/services/reminder_preferences_store.dart';
 import '../features/settings/settings_screen.dart';
-import '../features/time_tools/stopwatch_screen.dart';
-import '../features/time_tools/timer_screen.dart';
+import '../features/time_tools/time_screen.dart';
 import '../services/notification_service.dart';
 import '../theme/app_backdrop.dart';
 import '../theme/app_design_tokens.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_preference_store.dart';
+import 'main_navigation.dart';
 import '../widgets/app_navigation_drawer.dart';
 import '../widgets/fade_indexed_stack.dart';
 
@@ -57,7 +56,7 @@ class AppSmarana extends StatefulWidget {
   State<AppSmarana> createState() => _AppSmaranaState();
 }
 
-class _AppSmaranaState extends State<AppSmarana> {
+class _AppSmaranaState extends State<AppSmarana> with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
   late ThemeMode _themeMode;
   late Color _accentColor;
@@ -75,6 +74,7 @@ class _AppSmaranaState extends State<AppSmarana> {
     super.initState();
     _themeMode = widget.initialThemeMode;
     _accentColor = widget.initialAccentColor;
+    WidgetsBinding.instance.addObserver(this);
     final notifications = NotificationService.instance;
     _notificationSubscription = notifications.openedReminderIds.listen(
       _openReminderFromNotification,
@@ -99,7 +99,15 @@ class _AppSmaranaState extends State<AppSmarana> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(DriveBackupService.instance.runAutomaticBackupIfNeeded());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     final subscription = _notificationSubscription;
     if (subscription != null) {
       unawaited(subscription.cancel());
@@ -387,12 +395,15 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _currentIndex = 0;
-  bool _showingMyDay = false;
+  TimeFeature _timeFeature = TimeFeature.alarm;
   final ValueNotifier<int> _noteWorkspaceRevision = ValueNotifier(0);
+  final ValueNotifier<int> _calendarRefreshRevision = ValueNotifier(0);
   final Set<int> _visitedTabs = {0};
   final GlobalKey<ScaffoldState> _homeScaffoldKey = GlobalKey<ScaffoldState>();
   final GlobalKey<NotesScreenState> _notesScreenKey =
       GlobalKey<NotesScreenState>();
+  final GlobalKey<TimeScreenState> _timeScreenKey =
+      GlobalKey<TimeScreenState>();
   final NoteWorkspaceStorage _noteWorkspaceStorage = NoteWorkspaceStorage();
   final Map<AppNavigationDestination, Widget> _navigationDrawers = {};
   late final Widget _appMenu = _buildAppMenu();
@@ -403,6 +414,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _noteWorkspaceRevision.dispose();
+    _calendarRefreshRevision.dispose();
     super.dispose();
   }
 
@@ -428,16 +440,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final selectedDestination = _showingMyDay
-        ? AppNavigationDestination.myDay
-        : switch (_currentIndex) {
-            0 => AppNavigationDestination.calendar,
-            1 => AppNavigationDestination.notes,
-            2 => AppNavigationDestination.reminders,
-            3 => AppNavigationDestination.stopwatch,
-            _ => AppNavigationDestination.timer,
-          };
+    final selectedDestination = switch (_currentIndex) {
+      0 => AppNavigationDestination.calendar,
+      1 => AppNavigationDestination.myDay,
+      2 => AppNavigationDestination.notes,
+      3 => switch (_timeFeature) {
+        TimeFeature.alarm => AppNavigationDestination.reminders,
+        TimeFeature.timer => AppNavigationDestination.timer,
+        TimeFeature.stopwatch => AppNavigationDestination.stopwatch,
+      },
+      _ => AppNavigationDestination.calendar,
+    };
     return AppNavigationDrawerHost(
       onOpenDrawer: () => _homeScaffoldKey.currentState?.openDrawer(),
       child: Scaffold(
@@ -447,98 +460,16 @@ class _HomeScreenState extends State<HomeScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1280),
             child: FadeIndexedStack(
-              index: _showingMyDay ? 5 : _currentIndex,
-              children: List<Widget>.generate(6, _buildTab),
+              index: _currentIndex,
+              children: List<Widget>.generate(4, _buildTab),
             ),
           ),
         ),
-        bottomNavigationBar: NavigationBarTheme(
-          data: _showingMyDay
-              ? NavigationBarTheme.of(context).copyWith(
-                  labelTextStyle: WidgetStatePropertyAll(
-                    Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  iconTheme: WidgetStatePropertyAll(
-                    IconThemeData(color: colorScheme.onSurfaceVariant),
-                  ),
-                )
-              : NavigationBarTheme.of(context),
-          child: NavigationBar(
-            selectedIndex: _currentIndex,
-            indicatorColor: _showingMyDay
-                ? Colors.transparent
-                : colorScheme.primary.withValues(
-                    alpha: Theme.of(context).brightness == Brightness.light
-                        ? 0.12
-                        : 0.2,
-                  ),
-            onDestinationSelected: (index) {
-              setState(() {
-                _visitedTabs.add(index);
-                _currentIndex = index;
-                _showingMyDay = false;
-              });
-            },
-            destinations: [
-              _tabDestination(
-                context,
-                key: const ValueKey('nav-calendar'),
-                icon: Icons.calendar_month_outlined,
-                selectedIcon: Icons.calendar_month,
-                label: 'Calendar',
-              ),
-              _tabDestination(
-                context,
-                key: const ValueKey('nav-notes'),
-                icon: Icons.sticky_note_2_outlined,
-                selectedIcon: Icons.sticky_note_2,
-                label: 'Notes',
-              ),
-              _tabDestination(
-                context,
-                key: const ValueKey('nav-alarms'),
-                icon: Icons.notifications_none,
-                selectedIcon: Icons.notifications_active,
-                label: 'Alarms',
-              ),
-              _tabDestination(
-                context,
-                key: const ValueKey('nav-stopwatch'),
-                icon: Icons.av_timer_outlined,
-                selectedIcon: Icons.av_timer,
-                label: 'Stopwatch',
-              ),
-              _tabDestination(
-                context,
-                key: const ValueKey('nav-timer'),
-                icon: Icons.hourglass_bottom_outlined,
-                selectedIcon: Icons.hourglass_bottom,
-                label: 'Timer',
-              ),
-            ],
-          ),
+        bottomNavigationBar: MainNavigationBar(
+          selectedIndex: _currentIndex,
+          onDestinationSelected: _navigateToTab,
         ),
       ),
-    );
-  }
-
-  NavigationDestination _tabDestination(
-    BuildContext context, {
-    required Key key,
-    required IconData icon,
-    required IconData selectedIcon,
-    required String label,
-  }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return NavigationDestination(
-      key: key,
-      icon: Icon(icon),
-      selectedIcon: _showingMyDay
-          ? Icon(icon)
-          : Icon(selectedIcon, color: colorScheme.primary),
-      label: label,
     );
   }
 
@@ -551,13 +482,21 @@ class _HomeScreenState extends State<HomeScreen> {
       0 => CalendarScreen(
         viewMode: _calendarViewMode,
         onViewModeChanged: _changeCalendarViewMode,
+        refreshRevision: _calendarRefreshRevision,
         appMenu: _appMenu,
         navigationDrawer: _buildNavigationDrawer(
           AppNavigationDestination.calendar,
         ),
         useInternalNavigationDrawer: false,
       ),
-      1 => NotesScreen(
+      1 => MyDayScreen(
+        appMenu: _appMenu,
+        navigationDrawer: _buildNavigationDrawer(
+          AppNavigationDestination.myDay,
+        ),
+        onNoteSelected: _openNoteFromDrawer,
+      ),
+      2 => NotesScreen(
         key: _notesScreenKey,
         appMenu: _appMenu,
         navigationDrawer: _buildNavigationDrawer(
@@ -569,40 +508,20 @@ class _HomeScreenState extends State<HomeScreen> {
         onOpenSettings: () => _handleAppMenuAction(_AppMenuAction.settings),
         onOpenHelp: () => _handleAppMenuAction(_AppMenuAction.help),
       ),
-      2 => RemindersScreen(
-        title: 'Alarms',
+      3 => TimeScreen(
+        key: _timeScreenKey,
         appMenu: _appMenu,
         navigationDrawer: _buildNavigationDrawer(
-          AppNavigationDestination.reminders,
+          selectedDestinationForTime(_timeFeature),
         ),
-        useInternalNavigationDrawer: false,
-      ),
-      3 => StopwatchScreen(
-        appMenu: _appMenu,
-        navigationDrawer: _buildNavigationDrawer(
-          AppNavigationDestination.stopwatch,
-        ),
-        useInternalNavigationDrawer: false,
-      ),
-      4 => TimerScreen(
-        appMenu: _appMenu,
-        navigationDrawer: _buildNavigationDrawer(
-          AppNavigationDestination.timer,
-        ),
-        useInternalNavigationDrawer: false,
+        initialFeature: _timeFeature,
+        onFeatureChanged: _changeTimeFeature,
         onTimerFinished: NotificationService.instance.showTimerFinished,
-      ),
-      5 => MyDayScreen(
-        appMenu: _appMenu,
-        navigationDrawer: _buildNavigationDrawer(
-          AppNavigationDestination.myDay,
-        ),
-        onNoteSelected: _openNoteFromDrawer,
       ),
       _ => const SizedBox.shrink(),
     };
     return TickerMode(
-      enabled: index == (_showingMyDay ? 5 : _currentIndex),
+      enabled: index == _currentIndex,
       child: tab,
     );
   }
@@ -624,23 +543,16 @@ class _HomeScreenState extends State<HomeScreen> {
   void _selectNavigationDestination(AppNavigationDestination destination) {
     switch (destination) {
       case AppNavigationDestination.profile:
-        final user = GoogleAuthService.instance.currentUser;
-        if (user != null) {
-          Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(
-              builder: (_) => ProfileScreen(
-                user: user,
-                navigationDrawer: _buildNavigationDrawer(
-                  AppNavigationDestination.profile,
-                ),
+        Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => ProfileScreen(
+              user: GoogleAuthService.instance.currentUser,
+              navigationDrawer: _buildNavigationDrawer(
+                AppNavigationDestination.profile,
               ),
             ),
-          );
-        } else {
-          Navigator.of(context).push<void>(
-            MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-          );
-        }
+          ),
+        );
         return;
       case AppNavigationDestination.search:
         _focusNotesSearch();
@@ -655,29 +567,29 @@ class _HomeScreenState extends State<HomeScreen> {
         _navigateToMyDay();
         return;
       case AppNavigationDestination.notes:
-        _navigateToTab(1);
-        return;
-      case AppNavigationDestination.reminders:
         _navigateToTab(2);
         return;
+      case AppNavigationDestination.reminders:
+        _navigateToTimeFeature(TimeFeature.alarm);
+        return;
       case AppNavigationDestination.stopwatch:
-        _navigateToTab(3);
+        _navigateToTimeFeature(TimeFeature.stopwatch);
         return;
       case AppNavigationDestination.timer:
-        _navigateToTab(4);
+        _navigateToTimeFeature(TimeFeature.timer);
         return;
     }
   }
 
   void _openNotebookFromDrawer(String notebookId) {
-    _navigateToTab(1);
+    _navigateToTab(2);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _notesScreenKey.currentState?.openNotebookById(notebookId);
     });
   }
 
   void _openNoteFromDrawer(String notebookId, NoteEntry note) {
-    _navigateToTab(1);
+    _navigateToTab(2);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _notesScreenKey.currentState?.openNoteById(notebookId, note.id);
     });
@@ -688,7 +600,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _focusNotesSearch() {
-    _navigateToTab(1);
+    _navigateToTab(2);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _notesScreenKey.currentState?.focusSearch();
     });
@@ -747,9 +659,9 @@ class _HomeScreenState extends State<HomeScreen> {
             title: const Text('Help'),
             content: const Text(
               'Calendar shows your reminders by day, week, or month.\n\n'
+              'My Day organizes daily tasks and reminders.\n\n'
               'Notes keeps your ideas, with Archive and Deleted filters.\n\n'
-              'Alarms manages your reminders and their alerts.\n\n'
-              'Stopwatch and Timer measure time, with laps and saved timers.\n\n'
+              'Time combines Alarm, Timer, and Stopwatch.\n\n'
               'Settings controls theme, accent color, snooze, and notifications.',
             ),
             actions: [
@@ -781,32 +693,64 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _returnToCalendar() {
-    if (_currentIndex == 0 && !_showingMyDay) {
+    if (_currentIndex == 0) {
       return;
     }
+    _calendarRefreshRevision.value++;
     setState(() {
       _currentIndex = 0;
-      _showingMyDay = false;
     });
   }
 
   void _navigateToTab(int index) {
-    if (index < 0 || index >= 5) {
+    if (index < 0 || index >= MainNavigationTab.values.length) {
+      return;
+    }
+    if (index == _currentIndex) {
+      if (index == 0) {
+        _calendarRefreshRevision.value++;
+      }
       return;
     }
     _popToHome();
+    if (index == 0) {
+      _calendarRefreshRevision.value++;
+    }
     setState(() {
       _visitedTabs.add(index);
       _currentIndex = index;
-      _showingMyDay = false;
     });
   }
 
   void _navigateToMyDay() {
+    _navigateToTab(1);
+  }
+
+  AppNavigationDestination selectedDestinationForTime(TimeFeature feature) =>
+      switch (feature) {
+        TimeFeature.alarm => AppNavigationDestination.reminders,
+        TimeFeature.timer => AppNavigationDestination.timer,
+        TimeFeature.stopwatch => AppNavigationDestination.stopwatch,
+      };
+
+  void _changeTimeFeature(TimeFeature feature) {
+    if (_timeFeature == feature) {
+      return;
+    }
+    setState(() {
+      _timeFeature = feature;
+    });
+  }
+
+  void _navigateToTimeFeature(TimeFeature feature) {
     _popToHome();
     setState(() {
-      _visitedTabs.add(5);
-      _showingMyDay = true;
+      _visitedTabs.add(3);
+      _currentIndex = 3;
+      _timeFeature = feature;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _timeScreenKey.currentState?.selectFeature(feature);
     });
   }
 

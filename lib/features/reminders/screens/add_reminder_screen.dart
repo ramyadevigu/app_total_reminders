@@ -203,7 +203,20 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
       () => showTimePicker(
         context: context,
         initialTime: _selectedTime ?? TimeOfDay.now(),
-        initialEntryMode: TimePickerEntryMode.dial,
+        initialEntryMode: TimePickerEntryMode.input,
+        builder: (context, child) {
+          final colorScheme = Theme.of(context).colorScheme;
+          return Theme(
+            data: Theme.of(context).copyWith(
+              timePickerTheme: TimePickerThemeData(
+                dayPeriodColor: colorScheme.secondaryContainer,
+                dayPeriodTextColor: colorScheme.onSecondaryContainer,
+                dayPeriodBorderSide: BorderSide(color: colorScheme.outline),
+              ),
+            ),
+            child: child!,
+          );
+        },
       ),
     );
 
@@ -778,8 +791,13 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
                       letterSpacing: -0.4,
                     ),
                     decoration: InputDecoration(
-                      hintText: 'Title',
-                      hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+                      hintText: 'What needs your attention?',
+                      hintStyle: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.4,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
@@ -941,7 +959,8 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
                       onChanged: (_) => setState(() {}),
                       onTapOutside: (_) => FocusScope.of(context).unfocus(),
                       decoration: InputDecoration(
-                        hintText: 'Add notes',
+                        hintText: 'Add details...',
+                        hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,

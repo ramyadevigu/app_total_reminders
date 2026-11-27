@@ -93,11 +93,24 @@ class NoteAttachmentStorage {
     }
   }
 
+  Future<File?> resolveFile(NoteAttachment attachment) async {
+    if (!await exists(attachment)) {
+      return null;
+    }
+    return File(attachment.path);
+  }
+
   Future<bool> open(NoteAttachment attachment) async {
     if (!await exists(attachment)) {
       return false;
     }
-    await OpenFilex.open(attachment.path);
+    final result = await OpenFilex.open(attachment.path);
+    if (result.type != ResultType.done) {
+      throw FileSystemException(
+        result.message.isEmpty ? 'No app can open this file.' : result.message,
+        attachment.path,
+      );
+    }
     return true;
   }
 

@@ -11,11 +11,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app_smarana/app/app.dart';
+import 'package:app_smarana/app/main_navigation.dart';
 import 'package:app_smarana/features/calender/calender_screen.dart';
 import 'package:app_smarana/features/notes/notes_screen.dart';
 import 'package:app_smarana/features/my_day/my_day_screen.dart';
 import 'package:app_smarana/features/reminders/reminders_screen.dart';
 import 'package:app_smarana/features/time_tools/stopwatch_screen.dart';
+import 'package:app_smarana/features/time_tools/time_screen.dart';
 import 'package:app_smarana/features/time_tools/timer_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -45,16 +47,19 @@ void main() {
     for (var frame = 0; frame < 6; frame++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    await tester.tap(find.byKey(const ValueKey('nav-stopwatch')));
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stopwatch'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('stopwatch-primary-action')));
     await tester.pump(const Duration(milliseconds: 120));
 
     await tester.tap(find.byKey(const ValueKey('nav-calendar')));
     await tester.pump(const Duration(milliseconds: 60));
-    await tester.tap(find.byKey(const ValueKey('nav-stopwatch')));
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
     await tester.pump(const Duration(milliseconds: 60));
 
+    expect(find.byType(TimeScreen), findsOneWidget);
     expect(find.text('Pause'), findsOneWidget);
   });
 
@@ -69,41 +74,21 @@ void main() {
     await tester.pumpWidget(const AppSmarana());
 
     expect(find.byType(CalendarScreen), findsOneWidget);
-    expect(find.byType(RemindersScreen), findsNothing);
-    expect(find.byType(NavigationDestination), findsNWidgets(5));
-    final destinations = tester
-        .widgetList<NavigationDestination>(find.byType(NavigationDestination))
-        .map((destination) => destination.label)
-        .toList();
-    expect(destinations, [
-      'Calendar',
-      'Notes',
-      'Alarms',
-      'Stopwatch',
-      'Timer',
-    ]);
-    final navigationBar = tester.widget<NavigationBar>(
-      find.byType(NavigationBar),
-    );
-    final colorScheme = Theme.of(tester.element(find.byType(NavigationBar)))
-        .colorScheme;
-    expect(
-      navigationBar.indicatorColor,
-      colorScheme.primary.withValues(alpha: 0.12),
-    );
-    expect(
-      tester.widget<Icon>(find.byIcon(Icons.calendar_month)).color,
-      colorScheme.primary,
-    );
+    expect(find.byType(TimeScreen), findsNothing);
+    expect(find.byType(MainNavigationBar), findsOneWidget);
     for (final key in [
       'nav-calendar',
+      'nav-my-day',
       'nav-notes',
-      'nav-alarms',
-      'nav-stopwatch',
-      'nav-timer',
+      'nav-time',
     ]) {
       expect(find.byKey(ValueKey(key)), findsOneWidget);
     }
+    expect(find.byKey(const ValueKey('nav-calendar')), findsOneWidget);
+    expect(find.text('Calendar'), findsWidgets);
+    expect(find.text('My Day'), findsWidgets);
+    expect(find.text('Notes'), findsOneWidget);
+    expect(find.text('Time'), findsWidgets);
     expect(find.text('World Clock'), findsNothing);
 
     for (var frame = 0; frame < 6; frame++) {
@@ -129,13 +114,13 @@ void main() {
     expect(find.byType(NotesScreen), findsOneWidget);
     expect(find.text('World Clock'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('nav-alarms')));
+    await tester.tap(find.byKey(const ValueKey('nav-time')));
     await tester.pumpAndSettle();
 
     expect(find.byType(RemindersScreen), findsOneWidget);
-    expect(find.text('Alarms'), findsNWidgets(2));
+    expect(find.text('Alarm'), findsWidgets);
 
-    await tester.tap(find.byKey(const ValueKey('nav-stopwatch')));
+    await tester.tap(find.text('Stopwatch'));
     await tester.pumpAndSettle();
     expect(find.byType(StopwatchScreen), findsOneWidget);
     expect(find.text('00:00:01.00'), findsOneWidget);
@@ -162,7 +147,7 @@ void main() {
     await tester.pump();
     expect(find.text('00:00:00.00'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('nav-timer')));
+    await tester.tap(find.text('Timer'));
     await tester.pumpAndSettle();
     expect(find.byType(TimerScreen), findsOneWidget);
     expect(find.text('No saved timers'), findsOneWidget);

@@ -1,4 +1,5 @@
 import 'package:app_smarana/features/auth/services/profile_name_store.dart';
+import 'package:app_smarana/features/auth/services/profile_mobile_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -58,6 +59,44 @@ void main() {
     await expectLater(
       store.save(userId: 'user-1', googleName: 'Google Name', name: '  '),
       throwsArgumentError,
+    );
+  });
+
+  test('uses and persists a local profile name and mobile number', () async {
+    final nameStore = ProfileNameStore();
+    await nameStore.save(
+      userId: ProfileNameStore.localUserId,
+      googleName: '',
+      name: '  Local User  ',
+    );
+    await ProfileMobileStore.instance.save(
+      ProfileNameStore.localUserId,
+      '  +91 98765 43210  ',
+    );
+
+    expect(
+      nameStore.nameFor(
+        userId: ProfileNameStore.localUserId,
+        googleName: '',
+      ),
+      'Local User',
+    );
+    expect(
+      ProfileMobileStore.instance.mobileFor(ProfileNameStore.localUserId),
+      '+91 98765 43210',
+    );
+
+    final reopenedNames = ProfileNameStore();
+    await reopenedNames.load(
+      userId: ProfileNameStore.localUserId,
+      googleName: '',
+    );
+    expect(
+      reopenedNames.nameFor(
+        userId: ProfileNameStore.localUserId,
+        googleName: '',
+      ),
+      'Local User',
     );
   });
 }

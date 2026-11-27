@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:uuid/uuid.dart';
 
@@ -18,7 +20,11 @@ import '../models/rich_note_draft.dart';
 import '../services/note_attachment_storage.dart';
 import '../services/note_editor_autosave_service.dart';
 import '../theme/note_card_colors.dart';
+import '../theme/note_dark_quill_styles.dart';
+import '../widgets/note_audio_recorder_sheet.dart';
+import '../widgets/note_drawing_screen.dart';
 import '../widgets/note_editor_action_sheets.dart';
+import '../widgets/note_media_embed_builders.dart';
 import '../widgets/note_tag_chip.dart';
 import '../widgets/note_table_embed_builder.dart';
 import '../../../widgets/app_navigation_drawer.dart';
@@ -87,6 +93,7 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
   final _autosaveService = NoteEditorAutosaveService();
   final _attachmentStorage = NoteAttachmentStorage();
   final _uuid = const Uuid();
+  late final String _attachmentNoteId = widget.note?.id ?? _uuid.v4();
   final _lastUpdated = ValueNotifier<DateTime?>(null);
   final _autosaveMessage = ValueNotifier<String>('');
   Future<void> _reminderSaveQueue = Future<void>.value();
@@ -646,36 +653,143 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
   }
 
   Future<void> _addImages() async {
-    final picked = await FilePicker.platform.pickFiles(
-      allowMultiple: true,
-      type: FileType.image,
-    );
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        type: FileType.image,
+      );
+    } on Object catch (error) {
+      _showAttachmentError('Could not open the image picker: $error');
+      return;
+    }
     if (picked == null || !mounted) {
       return;
     }
 
-    final next = List<NoteAttachment>.of(_attachments);
     try {
       for (final file in picked.files) {
-        final attachment = await _attachmentStorage.importFile(
+        final stored = await _attachmentStorage.importFile(
           file: file,
-          noteId: widget.note?.id ?? _uuid.v4(),
+          noteId: _attachmentNoteId,
           type: NoteAttachmentType.image,
         );
-        next.add(attachment);
+        if (!mounted) {
+          return;
+        }
+        _insertEmbed(
+          NoteImageEmbedBuilder.embedType,
+          NoteImageEmbedBuilder.encodeData(path: stored.path),
+        );
       }
-    } on Exception catch (error) {
+    } on Object catch (error) {
       _showAttachmentError('Could not add image: $error');
     }
+  }
 
-    setState(() {
-      _attachments = next;
-    });
+  Future<void> _takePhoto() async {
+    final XFile? photo;
+    try {
+      photo = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        imageQuality: 85,
+      );
+    } on Object catch (error) {
+      _showAttachmentError('Could not open the camera: $error');
+      return;
+    }
+    if (photo == null || !mounted) {
+      return;
+    }
+
+    try {
+      final stored = await _attachmentStorage.importFile(
+        file: PlatformFile(
+          name: photo.name,
+          size: await photo.length(),
+          path: photo.path,
+        ),
+        noteId: _attachmentNoteId,
+        type: NoteAttachmentType.image,
+      );
+      if (!mounted) {
+        return;
+      }
+      _insertEmbed(
+        NoteImageEmbedBuilder.embedType,
+        NoteImageEmbedBuilder.encodeData(path: stored.path),
+      );
+    } on Object catch (error) {
+      _showAttachmentError('Could not add photo: $error');
+    }
+  }
+
+  Future<void> _recordAudio() async {
+    final recordedPath = await showNoteAudioRecorderSheet(context);
+    if (recordedPath == null || !mounted) {
+      return;
+    }
+
+    final tempFile = File(recordedPath);
+    try {
+      final stored = await _attachmentStorage.importFile(
+        file: PlatformFile(
+          name: tempFile.uri.pathSegments.last,
+          size: await tempFile.length(),
+          path: recordedPath,
+        ),
+        noteId: _attachmentNoteId,
+        type: NoteAttachmentType.file,
+      );
+      if (!mounted) {
+        return;
+      }
+      _insertEmbed(
+        NoteAudioEmbedBuilder.embedType,
+        NoteAudioEmbedBuilder.encodeData(
+          path: stored.path,
+          name: 'Voice recording',
+        ),
+      );
+    } on Object catch (error) {
+      _showAttachmentError('Could not save recording: $error');
+    } finally {
+      if (await tempFile.exists()) {
+        await tempFile.delete();
+      }
+    }
+  }
+
+  Future<void> _insertDrawing() async {
+    final data = await openNoteDrawingScreen(context);
+    if (data == null || !mounted || decodeNoteDrawing(data).isEmpty) {
+      return;
+    }
+    _insertEmbed(NoteDrawingEmbedBuilder.embedType, data);
+  }
+
+  void _insertEmbed(String embedType, String data) {
+    final index = _quillController.selection.baseOffset.clamp(
+      0,
+      _quillController.document.length - 1,
+    );
+    _quillController.replaceText(
+      index,
+      0,
+      quill.BlockEmbed(embedType, data),
+      TextSelection.collapsed(offset: index + 1),
+    );
     _queueAutosave();
   }
 
   Future<void> _addFiles() async {
-    final picked = await FilePicker.platform.pickFiles(allowMultiple: true);
+    final FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(allowMultiple: true);
+    } on Object catch (error) {
+      _showAttachmentError('Could not open the file picker: $error');
+      return;
+    }
     if (picked == null || !mounted) {
       return;
     }
@@ -685,15 +799,18 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
       for (final file in picked.files) {
         final attachment = await _attachmentStorage.importFile(
           file: file,
-          noteId: widget.note?.id ?? _uuid.v4(),
+          noteId: _attachmentNoteId,
           type: NoteAttachmentType.file,
         );
         next.add(attachment);
       }
-    } on Exception catch (error) {
+    } on Object catch (error) {
       _showAttachmentError('Could not add file: $error');
     }
 
+    if (!mounted) {
+      return;
+    }
     setState(() {
       _attachments = next;
     });
@@ -755,29 +872,48 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
   }
 
   void _insertTableTemplate() {
-    final index = _quillController.selection.baseOffset.clamp(
-      0,
-      _quillController.document.length - 1,
+    _insertEmbed(
+      NoteTableEmbedBuilder.embedType,
+      NoteTableEmbedBuilder.defaultData,
     );
-    _quillController.replaceText(
-      index,
-      0,
-      quill.BlockEmbed(
-        NoteTableEmbedBuilder.embedType,
-        NoteTableEmbedBuilder.defaultData,
-      ),
-      TextSelection.collapsed(offset: index + 1),
-    );
-    _queueAutosave();
   }
 
   Future<void> _openAttachment(NoteAttachment attachment) async {
     try {
+      if (attachment.type == NoteAttachmentType.image) {
+        final file = await _attachmentStorage.resolveFile(attachment);
+        if (!mounted) {
+          return;
+        }
+        if (file == null) {
+          _showAttachmentError(
+            'This attachment is missing from device storage.',
+          );
+          return;
+        }
+        await showDialog<void>(
+          context: context,
+          builder: (context) => Dialog(
+            clipBehavior: Clip.antiAlias,
+            child: InteractiveViewer(
+              child: Image.file(
+                file,
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) => Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text('This image could not be displayed.'),
+                ),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
       final opened = await _attachmentStorage.open(attachment);
       if (!opened && mounted) {
         _showAttachmentError('This attachment is missing from device storage.');
       }
-    } on Exception catch (error) {
+    } on Object catch (error) {
       _showAttachmentError('Could not open attachment: $error');
     }
   }
@@ -1671,7 +1807,7 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
       NoteTextColor.charcoal => 'Charcoal',
       NoteTextColor.blue => 'Blue',
       NoteTextColor.green => 'Green',
-      NoteTextColor.red => 'Red',
+      NoteTextColor.white => 'White',
       NoteTextColor.purple => 'Purple',
     };
     return Semantics(
@@ -1749,16 +1885,16 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
     }
     switch (action) {
       case NoteEditorInsertAction.takePhoto:
-        _showAttachmentError('Camera capture is not available yet.');
+        await _takePhoto();
         break;
       case NoteEditorInsertAction.addImage:
         await _addImages();
         break;
       case NoteEditorInsertAction.recording:
-        _showAttachmentError('Audio recording is not available yet.');
+        await _recordAudio();
         break;
       case NoteEditorInsertAction.drawing:
-        _showAttachmentError('Drawing notes are not available yet.');
+        await _insertDrawing();
         break;
       case NoteEditorInsertAction.tickBoxes:
         _toggleInlineAttribute(quill.Attribute.unchecked);
@@ -2200,7 +2336,7 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final noteSurface = noteCardSurfaceColor(theme, _selectedNoteColor);
+    final noteSurface = noteCardNeutralSurfaceColor(theme);
     final noteForeground = noteCardForegroundColor(
       theme,
       _selectedNoteColor,
@@ -2251,9 +2387,10 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
             textInputAction: TextInputAction.next,
             maxLines: 1,
             decoration: InputDecoration(
-              hintText: 'Untitled',
-              hintStyle: TextStyle(
-                color: noteForeground.withValues(alpha: 0.65),
+              hintText: 'Give this note a title',
+              hintStyle: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: noteForeground.withValues(alpha: 0.5),
               ),
               filled: false,
               border: InputBorder.none,
@@ -2265,10 +2402,8 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
               isDense: true,
               contentPadding: EdgeInsets.zero,
             ),
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-              color: noteForeground,
-            ),
+            style: Theme.of(context).textTheme.headlineSmall
+                ?.copyWith(fontWeight: FontWeight.w700, color: noteForeground),
           ),
           actions: [
             IconButton(
@@ -2329,16 +2464,31 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
               const SizedBox(height: 8),
               _buildNoteMetadata(),
               Expanded(
-                child: DefaultTextStyle.merge(
-                  style: TextStyle(color: noteForeground),
-                  child: quill.QuillEditor.basic(
-                    key: const ValueKey('rich-note-content-editor'),
-                    controller: _quillController,
-                    config: quill.QuillEditorConfig(
-                      autoFocus: widget.focusOnOpen,
-                      placeholder: 'Note',
-                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
-                      embedBuilders: const [NoteTableEmbedBuilder()],
+                child: Container(
+                  color: noteSurface,
+                  child: DefaultTextStyle.merge(
+                    style: TextStyle(
+                      color: noteForeground,
+                      fontFamily: noteEditorFontFamily,
+                    ),
+                    child: quill.QuillEditor.basic(
+                      key: const ValueKey('rich-note-content-editor'),
+                      controller: _quillController,
+                      config: quill.QuillEditorConfig(
+                        autoFocus: widget.focusOnOpen,
+                        placeholder: 'Capture your thoughts...',
+                        padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
+                        embedBuilders: const [
+                          NoteTableEmbedBuilder(),
+                          NoteImageEmbedBuilder(),
+                          NoteAudioEmbedBuilder(),
+                          NoteDrawingEmbedBuilder(),
+                        ],
+                        customStyles: _noteQuillStyles(
+                          context,
+                          noteForeground.withValues(alpha: 0.5),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2351,6 +2501,55 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  quill.DefaultStyles _noteQuillStyles(BuildContext context, Color placeholderColor) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final base = _withNoteFontFamily(
+      isDark ? darkNoteQuillStyles(context) : quill.DefaultStyles.getInstance(context),
+    );
+    final placeholder = base.placeHolder;
+    if (placeholder == null) return base;
+    return base.merge(
+      quill.DefaultStyles(
+        placeHolder: placeholder.copyWith(
+          style: placeholder.style.copyWith(color: placeholderColor),
+        ),
+      ),
+    );
+  }
+
+  quill.DefaultStyles _withNoteFontFamily(quill.DefaultStyles base) {
+    quill.DefaultTextBlockStyle? block(quill.DefaultTextBlockStyle? style) {
+      return style?.copyWith(
+        style: style.style.copyWith(fontFamily: noteEditorFontFamily),
+      );
+    }
+
+    TextStyle? text(TextStyle? style) {
+      return style?.copyWith(fontFamily: noteEditorFontFamily);
+    }
+
+    return base.merge(
+      quill.DefaultStyles(
+        h1: block(base.h1),
+        h2: block(base.h2),
+        h3: block(base.h3),
+        paragraph: block(base.paragraph),
+        placeHolder: block(base.placeHolder),
+        lists: base.lists,
+        quote: block(base.quote),
+        code: block(base.code),
+        indent: block(base.indent),
+        align: block(base.align),
+        leading: block(base.leading),
+        bold: text(base.bold),
+        italic: text(base.italic),
+        sizeSmall: text(base.sizeSmall),
+        sizeLarge: text(base.sizeLarge),
+        link: text(base.link),
       ),
     );
   }
@@ -2368,10 +2567,19 @@ class _RichNoteEditorScreenState extends State<RichNoteEditorScreen> {
               padding: const EdgeInsets.only(right: 6),
               child: InputChip(
                 label: Text(attachment.name),
-                avatar: Icon(
-                  isImage ? Icons.image_outlined : Icons.attach_file,
-                  size: 16,
-                ),
+                avatar: isImage
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.file(
+                          File(attachment.path),
+                          width: 24,
+                          height: 24,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) =>
+                              const Icon(Icons.broken_image_outlined, size: 16),
+                        ),
+                      )
+                    : const Icon(Icons.attach_file, size: 16),
                 onPressed: () => _openAttachment(attachment),
                 onDeleted: () => _removeAttachment(attachment),
                 visualDensity: VisualDensity.compact,

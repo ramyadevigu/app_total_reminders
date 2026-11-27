@@ -1,5 +1,7 @@
 import 'package:app_smarana/features/notes/screens/rich_note_editor_screen.dart';
+import 'package:app_smarana/features/notes/widgets/note_table_embed_builder.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -50,5 +52,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNWidgets(10));
     expect(find.text('Updated header'), findsOneWidget);
+  });
+
+  testWidgets('corrupt table data falls back to an editable table', (
+    tester,
+  ) async {
+    final controller = quill.QuillController(
+      document: quill.Document.fromJson([
+        {
+          'insert': {NoteTableEmbedBuilder.embedType: 'not json'},
+        },
+        {'insert': '\n'},
+      ]),
+      selection: const TextSelection.collapsed(offset: 0),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: quill.QuillEditor.basic(
+            controller: controller,
+            config: const quill.QuillEditorConfig(
+              embedBuilders: [NoteTableEmbedBuilder()],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNWidgets(4));
+    tester
+        .widget<IconButton>(
+          find.ancestor(
+            of: find.byTooltip('Add row'),
+            matching: find.byType(IconButton),
+          ),
+        )
+        .onPressed!
+        .call();
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TextField), findsNWidgets(6));
   });
 }

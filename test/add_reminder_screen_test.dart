@@ -152,7 +152,7 @@ void main() {
     final titleField = tester.widget<TextField>(
       find.byKey(const ValueKey('title-field')),
     );
-    expect(titleField.decoration?.hintText, 'Title');
+    expect(titleField.decoration?.hintText, 'What needs your attention?');
     expect(find.byKey(const ValueKey('description-field')), findsNothing);
 
     await tester.enterText(

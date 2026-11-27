@@ -27,11 +27,13 @@ class StopwatchScreen extends StatefulWidget {
     required this.appMenu,
     this.navigationDrawer,
     this.useInternalNavigationDrawer = true,
+    this.showAppBar = true,
   });
 
   final Widget appMenu;
   final Widget? navigationDrawer;
   final bool useInternalNavigationDrawer;
+  final bool showAppBar;
 
   @override
   State<StopwatchScreen> createState() => _StopwatchScreenState();
@@ -256,24 +258,7 @@ class _StopwatchScreenState extends State<StopwatchScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-
-    return Scaffold(
-      drawer: widget.useInternalNavigationDrawer
-          ? widget.navigationDrawer
-          : null,
-      appBar: AppBar(
-        title: const Text('Stopwatch'),
-        leading: Builder(
-          builder: (context) => IconButton(
-            key: const ValueKey('global-navigation-button'),
-            tooltip: 'Open navigation menu',
-            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
-            icon: const Icon(Icons.menu_rounded),
-          ),
-        ),
-        actions: [widget.appMenu],
-      ),
-      body: SafeArea(
+    final body = SafeArea(
         child: Column(
           children: [
             Expanded(
@@ -405,7 +390,27 @@ class _StopwatchScreenState extends State<StopwatchScreen> {
             ),
           ],
         ),
+      );
+    if (!widget.showAppBar) {
+      return Scaffold(body: body);
+    }
+    return Scaffold(
+      drawer: widget.useInternalNavigationDrawer
+          ? widget.navigationDrawer
+          : null,
+      appBar: AppBar(
+        title: const Text('Stopwatch'),
+        leading: Builder(
+          builder: (context) => IconButton(
+            key: const ValueKey('global-navigation-button'),
+            tooltip: 'Open navigation menu',
+            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
+            icon: const Icon(Icons.menu_rounded),
+          ),
+        ),
+        actions: [widget.appMenu],
       ),
+      body: body,
     );
   }
 }

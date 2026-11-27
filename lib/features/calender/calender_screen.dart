@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 
 import 'models/calendar_view_mode.dart';
 import 'widgets/calendar_view_selector.dart';
@@ -59,6 +60,7 @@ class CalendarScreen extends StatefulWidget {
     this.clock = DateTime.now,
     this.viewMode = CalendarViewMode.month,
     this.onViewModeChanged,
+    this.refreshRevision,
     this.appMenu,
     this.navigationDrawer,
     this.useInternalNavigationDrawer = true,
@@ -68,6 +70,7 @@ class CalendarScreen extends StatefulWidget {
   final DateTime Function() clock;
   final CalendarViewMode viewMode;
   final ValueChanged<CalendarViewMode>? onViewModeChanged;
+  final ValueNotifier<int>? refreshRevision;
   final Widget? appMenu;
   final Widget? navigationDrawer;
   final bool useInternalNavigationDrawer;
@@ -93,9 +96,12 @@ class _CalendarScreenState extends State<CalendarScreen>
   Map<DateTime, List<CalendarOccurrence>>? _visibleCacheOccurrences;
   List<CalendarOccurrence> _upcomingOccurrences = [];
   int _monthTransitionDirection = 1;
+  static final SpringDescription _monthSettleSpring =
+      SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1);
   late final AnimationController _monthSettleController;
   Animation<Offset>? _monthSettleAnimation;
   Offset _monthDragOffset = Offset.zero;
+  final ValueNotifier<Offset> _monthDragNotifier = ValueNotifier(Offset.zero);
   Offset _monthGestureDelta = Offset.zero;
   Offset? _monthPointerPosition;
   int? _monthPointerId;
@@ -105,8 +111,11 @@ class _CalendarScreenState extends State<CalendarScreen>
   double _weekSwipeDelta = 0;
   bool _isMonthTransitioning = false;
   bool _skipNextMonthSwitcherTransition = false;
+  bool _isMonthPickerOpen = false;
   bool _isLoading = true;
   bool _hasLoadError = false;
+  ValueNotifier<int>? _refreshRevision;
+  VoidCallback? _refreshRevisionListener;
 
   @override
   void initState() {
@@ -117,21 +126,32 @@ class _CalendarScreenState extends State<CalendarScreen>
     _activeViewMode = widget.viewMode;
     _selectedDate = today;
     _displayedMonth = DateTime(today.year, today.month);
-    _monthSettleController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-    )..addStatusListener(_handleMonthSettleStatus);
+    _monthSettleController = AnimationController.unbounded(vsync: this);
+    _refreshRevision = widget.refreshRevision;
+    _refreshRevisionListener = () {
+      if (mounted) {
+        _loadReminders();
+      }
+    };
+    _refreshRevision?.addListener(_refreshRevisionListener!);
     _loadReminders();
   }
 
   @override
   void dispose() {
+    _refreshRevision?.removeListener(_refreshRevisionListener!);
     _monthSettleController.dispose();
+    _monthDragNotifier.dispose();
     super.dispose();
   }
 
-  void _handleMonthSettleStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed || !mounted) {
+  void _setMonthDragOffset(Offset offset) {
+    _monthDragOffset = offset;
+    _monthDragNotifier.value = offset;
+  }
+
+  void _completeMonthSettle() {
+    if (!mounted) {
       return;
     }
     final monthChange = _pendingMonthChange;
@@ -140,10 +160,7 @@ class _CalendarScreenState extends State<CalendarScreen>
         _skipNextMonthSwitcherTransition = true;
         _applyMonthChange(monthChange);
       }
-      _monthDragOffset = Offset.zero;
-      _monthGestureDelta = Offset.zero;
-      _monthDragAxis = null;
-      _pendingMonthChange = null;
+      _setMonthDragOffset(Offset.zero);
       _monthSettleAnimation = null;
       _isMonthTransitioning = false;
     });
@@ -159,8 +176,19 @@ class _CalendarScreenState extends State<CalendarScreen>
   @override
   void didUpdateWidget(covariant CalendarScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshRevision != widget.refreshRevision) {
+      oldWidget.refreshRevision?.removeListener(_refreshRevisionListener!);
+      _refreshRevision = widget.refreshRevision;
+      _refreshRevisionListener = () {
+        if (mounted) {
+          _loadReminders();
+        }
+      };
+      _refreshRevision?.addListener(_refreshRevisionListener!);
+    }
     if (oldWidget.viewMode != widget.viewMode) {
       _activeViewMode = widget.viewMode;
+      _isMonthPickerOpen = false;
       _refreshVisibleOccurrences();
     }
   }
@@ -171,6 +199,7 @@ class _CalendarScreenState extends State<CalendarScreen>
     }
     setState(() {
       _activeViewMode = mode;
+      _isMonthPickerOpen = false;
       _refreshVisibleOccurrences();
       if (mode == CalendarViewMode.list) {
         _refreshUpcomingOccurrences();
@@ -308,7 +337,7 @@ class _CalendarScreenState extends State<CalendarScreen>
     }
     _monthSettleController.stop();
     _monthSettleAnimation = null;
-    _monthDragOffset = Offset.zero;
+    _setMonthDragOffset(Offset.zero);
     _monthGestureDelta = Offset.zero;
     _monthDragAxis = null;
     _monthPointerPosition = event.position;
@@ -337,11 +366,11 @@ class _CalendarScreenState extends State<CalendarScreen>
     if (axis == null) {
       return;
     }
-    setState(() {
-      _monthDragOffset = axis == Axis.horizontal
+    _setMonthDragOffset(
+      axis == Axis.horizontal
           ? Offset(_monthGestureDelta.dx, 0)
-          : Offset(0, _monthGestureDelta.dy);
-    });
+          : Offset(0, _monthGestureDelta.dy),
+    );
   }
 
   void _endMonthSwipe(Offset velocity, Size size) {
@@ -373,14 +402,7 @@ class _CalendarScreenState extends State<CalendarScreen>
 
     _isMonthTransitioning = true;
     _pendingMonthChange = monthChange;
-    _monthSettleAnimation =
-        Tween<Offset>(begin: _monthDragOffset, end: settlingOffset).animate(
-          CurvedAnimation(
-            parent: _monthSettleController,
-            curve: Curves.easeOutCubic,
-          ),
-        );
-    _monthSettleController.forward(from: 0);
+    _settleMonth(settlingOffset, primaryVelocity);
   }
 
   void _finishMonthPointer(PointerEvent event, Size size) {
@@ -403,14 +425,28 @@ class _CalendarScreenState extends State<CalendarScreen>
     }
     _isMonthTransitioning = true;
     _pendingMonthChange = null;
-    _monthSettleAnimation =
-        Tween<Offset>(begin: _monthDragOffset, end: Offset.zero).animate(
-          CurvedAnimation(
-            parent: _monthSettleController,
-            curve: Curves.easeOutCubic,
-          ),
-        );
-    _monthSettleController.forward(from: 0);
+    _settleMonth(Offset.zero, 0);
+  }
+
+  /// Springs the drag offset to [target]. [pixelVelocity] is the release
+  /// velocity along the drag axis, converted to settle-progress units so the
+  /// spring continues from the finger's speed.
+  void _settleMonth(Offset target, double pixelVelocity) {
+    final begin = _monthDragOffset;
+    final travel = _monthDragAxis == Axis.vertical
+        ? target.dy - begin.dy
+        : target.dx - begin.dx;
+    final progressVelocity = travel.abs() < 1e-3 ? 0.0 : pixelVelocity / travel;
+    _monthSettleAnimation = Tween<Offset>(
+      begin: begin,
+      end: target,
+    ).animate(_monthSettleController);
+    _monthSettleController.value = 0;
+    _monthSettleController
+        .animateWith(
+          SpringSimulation(_monthSettleSpring, 0, 1, progressVelocity),
+        )
+        .then((_) => _completeMonthSettle());
   }
 
   void _changePeriod(int offset) {
@@ -419,12 +455,24 @@ class _CalendarScreenState extends State<CalendarScreen>
         _setYear(_displayedMonth.year + offset);
       case CalendarViewMode.week:
         _changeWeek(offset);
-      case CalendarViewMode.list:
-      case CalendarViewMode.month:
       case CalendarViewMode.threeDay:
       case CalendarViewMode.day:
+        _changeDay(offset);
+      case CalendarViewMode.list:
+      case CalendarViewMode.month:
         _changeMonth(offset);
     }
+  }
+
+  void _changeDay(int offset) {
+    final selectedDate = _selectedDate.add(Duration(days: offset));
+    setState(() {
+      _monthTransitionDirection = offset.sign;
+      _selectedDate = selectedDate;
+      _displayedMonth = DateTime(selectedDate.year, selectedDate.month);
+      _today = _dateOnly(widget.clock());
+      _refreshVisibleOccurrences();
+    });
   }
 
   void _changeWeek(int offset) {
@@ -471,6 +519,10 @@ class _CalendarScreenState extends State<CalendarScreen>
   Future<void> _pickDate() async {
     if (_activeViewMode == CalendarViewMode.year) {
       return _pickYear();
+    }
+    if (_activeViewMode == CalendarViewMode.month) {
+      setState(() => _isMonthPickerOpen = !_isMonthPickerOpen);
+      return;
     }
     final date = await showDatePicker(
       context: context,
@@ -619,7 +671,7 @@ class _CalendarScreenState extends State<CalendarScreen>
       body: SafeArea(child: _buildBody(context)),
       floatingActionButton: FloatingActionButton(
         heroTag: 'calendar-add-reminder',
-        shape: const CircleBorder(),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         onPressed: _openAddReminder,
         tooltip: 'Add reminder for selected date',
         child: const Icon(Icons.add_rounded, size: 30),
@@ -809,208 +861,152 @@ class _CalendarScreenState extends State<CalendarScreen>
     );
   }
 
-  Widget _buildMonthView(BuildContext context, Key key) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final gridHeight = (constraints.maxHeight * 0.58)
-            .clamp(280.0, 440.0)
-            .toDouble();
-        const selectedContentMinimumHeight = 180.0;
-        final minimumContentHeight =
-            26 + gridHeight + selectedContentMinimumHeight;
-        final contentHeight = constraints.maxHeight < minimumContentHeight
-            ? minimumContentHeight
-            : constraints.maxHeight;
-        return SingleChildScrollView(
-          key: key,
-          child: SizedBox(
-            height: contentHeight,
-            child: Column(
-              children: [
-                _buildWeekdayHeader(context),
-                SizedBox(
-                  height: gridHeight,
-                  child: _buildMonthSwipeRegion(
-                    context,
-                    month: _displayedMonth,
-                    buildMonth: (month, selectedDate, isPreview) {
-                      final grid = _buildMonthGridCard(
-                        context,
-                        monthOnly: true,
-                        monthContext: month,
-                        selectedDateContext: selectedDate,
-                        occurrencesByDateContext: _occurrencesByDate,
-                        exposeGridKey: !isPreview,
-                        transparentSurface: true,
-                        key: ValueKey(
-                          'calendar-month-${month.year}-${month.month}',
-                        ),
-                      );
-                      if (isPreview) {
-                        return grid;
-                      }
-                      return AnimatedSwitcher(
-                        duration: _skipNextMonthSwitcherTransition
-                            ? Duration.zero
-                            : AppMotion.resolve(context, AppMotion.screen),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: _buildMonthTransition,
-                        child: grid,
-                      );
-                    },
-                  ),
-                ),
-                Expanded(child: _buildSelectedDayContent(context)),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+  void _selectMonthFromPicker(DateTime month) {
+    final lastDay = DateTime(month.year, month.month + 1, 0).day;
+    final oldMonth = DateTime(_displayedMonth.year, _displayedMonth.month);
+    setState(() {
+      _displayedMonth = DateTime(month.year, month.month);
+      _selectedDate = DateTime(
+        month.year,
+        month.month,
+        _selectedDate.day.clamp(1, lastDay),
+      );
+      _monthTransitionDirection = month.isAfter(oldMonth) ? 1 : -1;
+      _refreshVisibleOccurrences();
+    });
   }
 
-  Widget _buildSelectedDayContent(BuildContext context) {
+  Widget _buildMonthPickerStrip(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final occurrences = _occurrencesFor(_selectedDate);
-    if (occurrences.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-          child: Column(
-            key: const ValueKey('calendar-empty-day'),
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.calendar_month_outlined,
-                size: 56,
-                color: colors.primary.withValues(alpha: 0.64),
+    final current = DateTime(_displayedMonth.year, _displayedMonth.month);
+    final months = [
+      DateTime(current.year, current.month - 2),
+      DateTime(current.year, current.month - 1),
+      current,
+      DateTime(current.year, current.month + 1),
+    ];
+    final yearChip = current.month >= DateTime.october
+        ? current.year + 1
+        : current.year;
+    final followingMonths = [
+      DateTime(current.year, current.month + 2),
+      DateTime(current.year, current.month + 3),
+      DateTime(current.year, current.month + 4),
+    ];
+
+    Widget monthTab(DateTime month) {
+      final selected =
+          month.year == current.year && month.month == current.month;
+      return Semantics(
+        key: ValueKey('calendar-month-tab-${month.year}-${month.month}'),
+        button: true,
+        selected: selected,
+        label: 'Select ${_calendarMonthNames[month.month - 1]} ${month.year}',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => _selectMonthFromPicker(month),
+          child: AnimatedContainer(
+            duration: AppMotion.resolve(context, AppMotion.interaction),
+            curve: Curves.easeOutCubic,
+            height: 36,
+            constraints: const BoxConstraints(minWidth: 64),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected
+                  ? colors.surfaceContainerHigh
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Text(
+              _calendarMonthNames[month.month - 1].substring(0, 3),
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: selected ? colors.onSurface : colors.onSurfaceVariant,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
-              const SizedBox(height: 16),
-              Text(
-                'You have a free day',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Take it easy',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       );
     }
 
-    final countLabel =
-        '${occurrences.length} ${occurrences.length == 1 ? 'reminder' : 'reminders'}';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-          child: Text(
-            countLabel,
-            key: const ValueKey('calendar-selected-day-count'),
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: colors.onSurfaceVariant,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            key: const ValueKey('calendar-selected-day-events'),
-            padding: const EdgeInsets.fromLTRB(2, 0, 2, 80),
-            itemCount: occurrences.length,
-            separatorBuilder: (context, index) => Divider(
-              height: 1,
-              indent: 72,
-              color: colors.outlineVariant.withValues(alpha: 0.4),
-            ),
-            itemBuilder: (context, index) {
-              final occurrence = occurrences[index];
-              final reminder = occurrence.reminder;
-              final dark = theme.brightness == Brightness.dark;
-              final reminderColor = CalendarColors.forReminder(reminder.id)
-                  .foreground(dark);
-              final isAlarm =
-                  reminder.notificationMode ==
-                  ReminderNotificationMode.alarmAndNotification;
-              final time = MaterialLocalizations.of(context).formatTimeOfDay(
-                TimeOfDay.fromDateTime(occurrence.dateTime),
-                alwaysUse24HourFormat: true,
-              );
-              final recurrence =
-                  reminder.recurrenceRule.type != RecurrenceType.none;
-
-              return Semantics(
-                key: ValueKey(
-                  'calendar-selected-reminder-${reminder.id}-'
-                  '${occurrence.dateTime.day}',
-                ),
-                button: true,
-                label:
-                    '${isAlarm ? 'Alarm' : 'Reminder'}, $time, '
-                    '${reminder.title}',
-                child: Material(
+    return Container(
+      key: const ValueKey('calendar-month-picker'),
+      height: 54,
+      alignment: Alignment.center,
+      child: ListView(
+        key: const ValueKey('calendar-month-picker-strip'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          for (final month in months.take(3)) monthTab(month),
+          monthTab(months[3]),
+          Semantics(
+            key: ValueKey('calendar-year-tab-$yearChip'),
+            button: true,
+            label: 'Select year $yearChip',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: _pickYear,
+              child: Container(
+                height: 36,
+                constraints: const BoxConstraints(minWidth: 58),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
                   color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => _openEditReminder(reminder),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 11,
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 56,
-                            child: Text(
-                              time,
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                          Icon(
-                            isAlarm
-                                ? Icons.alarm_outlined
-                                : Icons.notifications_none_outlined,
-                            size: 19,
-                            color: reminderColor,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              reminder.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium,
-                            ),
-                          ),
-                          if (recurrence)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: Icon(
-                                Icons.repeat_rounded,
-                                size: 16,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Text(
+                  '$yearChip',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
+              ),
+            ),
+          ),
+          for (final month in followingMonths) monthTab(month),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMonthView(BuildContext context, Key key) {
+    return Column(
+      key: key,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_isMonthPickerOpen) _buildMonthPickerStrip(context),
+        _buildWeekdayHeader(context),
+        Expanded(
+          child: _buildMonthSwipeRegion(
+            context,
+            month: _displayedMonth,
+            buildMonth: (month, selectedDate, isPreview) {
+              final grid = _buildMonthGridCard(
+                context,
+                monthOnly: true,
+                monthContext: month,
+                selectedDateContext: selectedDate,
+                occurrencesByDateContext: _occurrencesByDate,
+                exposeGridKey: !isPreview,
+                transparentSurface: true,
+                key: ValueKey('calendar-month-${month.year}-${month.month}'),
+              );
+              if (isPreview) {
+                return grid;
+              }
+              return AnimatedSwitcher(
+                duration: _skipNextMonthSwitcherTransition
+                    ? Duration.zero
+                    : AppMotion.resolve(context, AppMotion.screen),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: _buildMonthTransition,
+                child: grid,
               );
             },
           ),
@@ -1018,6 +1014,12 @@ class _CalendarScreenState extends State<CalendarScreen>
       ],
     );
   }
+
+  DateTime _selectedDateInMonth(DateTime month) => DateTime(
+    month.year,
+    month.month,
+    _selectedDate.day.clamp(1, DateTime(month.year, month.month + 1, 0).day),
+  );
 
   Widget _buildMonthSwipeRegion(
     BuildContext context, {
@@ -1032,6 +1034,20 @@ class _CalendarScreenState extends State<CalendarScreen>
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
+        // Built once per parent rebuild so drag frames only reposition these widgets.
+        final previousMonth = DateTime(month.year, month.month - 1);
+        final nextMonth = DateTime(month.year, month.month + 1);
+        final current = buildMonth(month, _selectedDate, false);
+        final previous = buildMonth(
+          previousMonth,
+          _selectedDateInMonth(previousMonth),
+          true,
+        );
+        final next = buildMonth(
+          nextMonth,
+          _selectedDateInMonth(nextMonth),
+          true,
+        );
         return ClipRect(
           child: Listener(
             key: const ValueKey('calendar-month-swipe-region'),
@@ -1041,7 +1057,10 @@ class _CalendarScreenState extends State<CalendarScreen>
             onPointerUp: (event) => _finishMonthPointer(event, size),
             onPointerCancel: (_) => _cancelMonthSwipe(),
             child: AnimatedBuilder(
-              animation: _monthSettleController,
+              animation: Listenable.merge([
+                _monthSettleController,
+                _monthDragNotifier,
+              ]),
               builder: (context, child) {
                 final offset = _monthSettleAnimation?.value ?? _monthDragOffset;
                 final axis = _monthDragAxis;
@@ -1050,18 +1069,6 @@ class _CalendarScreenState extends State<CalendarScreen>
                     ((axis == Axis.horizontal ? offset.dx : offset.dy) < 0
                         ? 1
                         : -1);
-                final neighbor = DateTime(
-                  month.year,
-                  month.month + monthChange,
-                );
-                final neighborSelectedDate = DateTime(
-                  neighbor.year,
-                  neighbor.month,
-                  _selectedDate.day.clamp(
-                    1,
-                    DateTime(neighbor.year, neighbor.month + 1, 0).day,
-                  ),
-                );
                 final currentPosition = Offset(
                   size.width == 0 ? 0 : offset.dx / size.width,
                   size.height == 0 ? 0 : offset.dy / size.height,
@@ -1079,11 +1086,13 @@ class _CalendarScreenState extends State<CalendarScreen>
                     if (axis != null)
                       SlideTransition(
                         position: AlwaysStoppedAnimation(neighborPosition),
-                        child: buildMonth(neighbor, neighborSelectedDate, true),
+                        child: RepaintBoundary(
+                          child: monthChange < 0 ? previous : next,
+                        ),
                       ),
                     SlideTransition(
                       position: AlwaysStoppedAnimation(currentPosition),
-                      child: buildMonth(month, _selectedDate, false),
+                      child: RepaintBoundary(child: current),
                     ),
                   ],
                 );
@@ -1407,10 +1416,15 @@ class _CalendarScreenState extends State<CalendarScreen>
               ],
             ),
           ),
-          title: Text(
-            reminder.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          title: Tooltip(
+            message:
+                '${reminder.title}, '
+                '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(occurrence.dateTime), alwaysUse24HourFormat: true)}',
+            child: Text(
+              reminder.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1434,12 +1448,22 @@ class _CalendarScreenState extends State<CalendarScreen>
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                reminder.recurrenceRule.type == RecurrenceType.none
-                    ? Icons.event_outlined
-                    : Icons.repeat,
-                color: color,
-              ),
+              if (reminder.recurrenceRule.type != RecurrenceType.none)
+                Semantics(
+                  label: 'Repeats',
+                  child: Icon(Icons.repeat, color: color),
+                )
+              else
+                Semantics(
+                  label: 'One-time reminder',
+                  child: Icon(Icons.event_outlined, color: color),
+                ),
+              if (reminder.notificationMode ==
+                  ReminderNotificationMode.alarmAndNotification)
+                Semantics(
+                  label: 'Alarm',
+                  child: Icon(Icons.alarm, color: color),
+                ),
               PopupMenuButton<String>(
                 tooltip: 'More actions for ${reminder.title}',
                 onSelected: (action) {
@@ -1510,12 +1534,80 @@ class _CalendarScreenState extends State<CalendarScreen>
       3,
       (index) => _selectedDate.add(Duration(days: index - 1)),
     );
-    return Column(
-      key: key,
-      children: [
-        _buildTimelineDateSelector(context, dates, _selectDate),
-        Expanded(child: _buildMultiDayTimeline(context, mode, dates)),
-      ],
+    return GestureDetector(
+      key: const ValueKey('calendar-three-day-swipe-region'),
+      onHorizontalDragStart: (_) => _weekSwipeDelta = 0,
+      onHorizontalDragUpdate: (details) => _weekSwipeDelta += details.delta.dx,
+      onHorizontalDragEnd: (details) {
+        final delta = _weekSwipeDelta;
+        final velocity = details.primaryVelocity ?? 0;
+        _weekSwipeDelta = 0;
+        if (delta.abs() >= 48 || velocity.abs() >= 700) {
+          _changeDay((delta != 0 ? delta : velocity) < 0 ? 1 : -1);
+        }
+      },
+      child: Column(
+        key: key,
+        children: [
+          _buildTimelineDateSelector(context, dates, _selectDate),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: AppMotion.resolve(context, AppMotion.screen),
+              switchInCurve: AppMotion.enter,
+              switchOutCurve: AppMotion.enter,
+              child: _buildMultiDayReminderList(context, mode, dates),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMultiDayReminderList(
+    BuildContext context,
+    CalendarViewMode mode,
+    List<DateTime> dates,
+  ) {
+    final theme = Theme.of(context);
+    final localizations = MaterialLocalizations.of(context);
+    return ListView.builder(
+      key: ValueKey('calendar-reminders-${mode.name}'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+      itemCount: dates.length,
+      itemBuilder: (context, index) {
+        final date = dates[index];
+        final occurrences = _occurrencesFor(date);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  localizations.formatFullDate(date),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (occurrences.isEmpty)
+                Text(
+                  'No reminders',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                )
+              else
+                for (final occurrence in occurrences)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _buildEventRow(context, occurrence),
+                  ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1765,8 +1857,8 @@ class _CalendarScreenState extends State<CalendarScreen>
               onTap: () => _openEditReminder(reminder),
               borderRadius: BorderRadius.circular(5),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 48),
-                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+                constraints: const BoxConstraints(minHeight: 64),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(5),
                   border: Border(
@@ -1782,8 +1874,9 @@ class _CalendarScreenState extends State<CalendarScreen>
                       overflow: TextOverflow.clip,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: colors.foreground(dark),
-                        fontSize: 8,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                     Text(
@@ -1792,8 +1885,8 @@ class _CalendarScreenState extends State<CalendarScreen>
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurface,
-                        fontSize: 9,
-                        height: 1.1,
+                        fontSize: 12,
+                        height: 1.15,
                       ),
                     ),
                     if (isRecurring || isAlarm)
@@ -1899,7 +1992,12 @@ class _CalendarScreenState extends State<CalendarScreen>
         'calendar-day-event-${reminder.id}-${occurrence.dateTime.toIso8601String()}',
       ),
       button: true,
-      label: '${isAlarm ? 'Alarm' : 'Reminder'}, $time, ${reminder.title}',
+      label: [
+        isAlarm ? 'Alarm' : 'Reminder',
+        time,
+        reminder.title,
+        if (reminder.recurrenceRule.type != RecurrenceType.none) 'repeats',
+      ].join(', '),
       child: Material(
         color: eventColor.surface(dark),
         borderRadius: BorderRadius.circular(10),
@@ -1941,10 +2039,13 @@ class _CalendarScreenState extends State<CalendarScreen>
                 if (reminder.recurrenceRule.type != RecurrenceType.none)
                   Padding(
                     padding: const EdgeInsets.only(left: 8),
-                    child: Icon(
-                      Icons.repeat_rounded,
-                      size: 16,
-                      color: eventColor.foreground(dark),
+                    child: Semantics(
+                      label: 'Repeats',
+                      child: Icon(
+                        Icons.repeat_rounded,
+                        size: 16,
+                        color: eventColor.foreground(dark),
+                      ),
                     ),
                   ),
               ],
@@ -1962,209 +2063,68 @@ class _CalendarScreenState extends State<CalendarScreen>
   ) {
     final theme = Theme.of(context);
     final localizations = MaterialLocalizations.of(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
     return SizedBox(
-      height: 64,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SizedBox(
-          width: 48 + dates.length * 112,
-          child: Row(
-            children: [
-              const SizedBox(width: 48),
-              for (final date in dates)
-                SizedBox(
-                  width: 112,
-                  child: Semantics(
-                    key: ValueKey(
-                      'calendar-timeline-date-${date.year}-${date.month}-${date.day}',
-                    ),
-                    button: true,
-                    selected: _sameDay(date, _selectedDate),
-                    label: localizations.formatFullDate(date),
-                    child: InkWell(
-                      onTap: () => onDateSelected(date),
+      height: textScale >= 1.5 ? 72 : 64,
+      child: Row(
+        children: [
+          for (final date in dates)
+            Expanded(
+              child: Semantics(
+                key: ValueKey(
+                  'calendar-timeline-date-${date.year}-${date.month}-${date.day}',
+                ),
+                button: true,
+                selected: _sameDay(date, _selectedDate),
+                label: localizations.formatFullDate(date),
+                child: InkWell(
+                  onTap: () => onDateSelected(date),
+                  borderRadius: BorderRadius.circular(10),
+                  child: AnimatedContainer(
+                    duration: AppMotion.resolve(context, AppMotion.interaction),
+                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                    decoration: BoxDecoration(
+                      color: _sameDay(date, _selectedDate)
+                          ? theme.colorScheme.primaryContainer
+                          : Colors.transparent,
                       borderRadius: BorderRadius.circular(10),
-                      child: AnimatedContainer(
-                        duration: AppMotion.resolve(
-                          context,
-                          AppMotion.interaction,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          localizations.narrowWeekdays[date.weekday % 7],
+                          maxLines: 1,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: _sameDay(date, _selectedDate)
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        decoration: BoxDecoration(
-                          color: _sameDay(date, _selectedDate)
-                              ? theme.colorScheme.primaryContainer
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
+                        Text(
+                          '${date.day}',
+                          maxLines: 1,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: _sameDay(date, _selectedDate)
+                                ? theme.colorScheme.primary
+                                : null,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              localizations.narrowWeekdays[date.weekday % 7],
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: _sameDay(date, _selectedDate)
-                                    ? theme.colorScheme.primary
-                                    : theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            Text(
-                              '${date.day}',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                color: _sameDay(date, _selectedDate)
-                                    ? theme.colorScheme.primary
-                                    : null,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMultiDayTimeline(
-    BuildContext context,
-    CalendarViewMode mode,
-    List<DateTime> dates,
-  ) {
-    return SingleChildScrollView(
-      key: ValueKey('calendar-timeline-${mode.name}'),
-      scrollDirection: Axis.horizontal,
-      child: SizedBox(
-        width: 48 + dates.length * 112,
-        child: ListView.builder(
-          padding: const EdgeInsets.only(bottom: 100),
-          itemCount: 24,
-          itemBuilder: (context, hour) {
-            final eventLists = [
-              for (final date in dates) _hourOccurrences(date, hour),
-            ];
-            final columns = [
-              for (var index = 0; index < dates.length; index++)
-                _buildTimelineDateColumn(
-                  context,
-                  dates[index],
-                  eventLists[index],
-                  _isToday(dates[index]) && widget.clock().hour == hour,
-                  index,
-                ),
-            ];
-            var maximumEventCount = 0;
-            for (final events in eventLists) {
-              if (events.length > maximumEventCount) {
-                maximumEventCount = events.length;
-              }
-            }
-            return _buildTimelineHourRow(
-              context,
-              hour,
-              columns,
-              maximumEventCount,
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  List<CalendarOccurrence> _hourOccurrences(DateTime date, int hour) =>
-      _occurrencesFor(date)
-          .where((occurrence) => occurrence.dateTime.hour == hour)
-          .toList();
-
-  Widget _buildTimelineHourRow(
-    BuildContext context,
-    int hour,
-    List<Widget> columns,
-    int maximumEventCount,
-  ) {
-    final theme = Theme.of(context);
-    final rowHeight = maximumEventCount < 3
-        ? 64.0
-        : maximumEventCount * 24.0 + 10;
-    return SizedBox(
-      height: rowHeight,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: rowHeight),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 48,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  '${hour.toString().padLeft(2, '0')}:00',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
               ),
             ),
-            Expanded(child: Row(children: columns)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTimelineDateColumn(
-    BuildContext context,
-    DateTime date,
-    List<CalendarOccurrence> occurrences,
-    bool isCurrentHour,
-    int index,
-  ) {
-    final theme = Theme.of(context);
-    final borderColor = theme.colorScheme.outlineVariant.withValues(
-      alpha: 0.55,
-    );
-    return Expanded(
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 58),
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: borderColor, width: 0.7),
-            left: BorderSide(color: borderColor, width: index == 0 ? 0 : 0.5),
-          ),
-        ),
-        child: Stack(
-          children: [
-            if (isCurrentHour)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: Container(height: 2, color: theme.colorScheme.primary),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(2, 3, 0, 3),
-              child: Column(
-                children: [
-                  for (final occurrence in occurrences)
-                    _buildEventRow(context, occurrence, dense: true),
-                ],
-              ),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
 
   Widget _buildCalendarHeader(BuildContext context) {
     final localizations = MaterialLocalizations.of(context);
-    final monthTitle = _activeViewMode == CalendarViewMode.year
-        ? '${_displayedMonth.year}'
-        : _calendarMonthNames[_displayedMonth.month - 1];
+    final periodTitle = _calendarPeriodTitle(context);
     return SizedBox(
       height: 48,
       child: Row(
@@ -2214,7 +2174,7 @@ class _CalendarScreenState extends State<CalendarScreen>
                       children: [
                         Flexible(
                           child: Text(
-                            monthTitle,
+                            periodTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleMedium
@@ -2224,17 +2184,21 @@ class _CalendarScreenState extends State<CalendarScreen>
                                 ),
                           ),
                         ),
-                        if (_activeViewMode != CalendarViewMode.year) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            '${_displayedMonth.year}',
-                            style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                  fontWeight: FontWeight.w500,
-                                ),
+                        if (_activeViewMode == CalendarViewMode.month) ...[
+                          const SizedBox(width: 4),
+                          AnimatedRotation(
+                            turns: _isMonthPickerOpen ? 0.5 : 0,
+                            duration: AppMotion.resolve(
+                              context,
+                              AppMotion.interaction,
+                            ),
+                            child: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 22,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
                           ),
                         ],
                       ],
@@ -2252,6 +2216,38 @@ class _CalendarScreenState extends State<CalendarScreen>
         ],
       ),
     );
+  }
+
+  String _calendarPeriodTitle(BuildContext context) {
+    final localizations = MaterialLocalizations.of(context);
+    switch (_activeViewMode) {
+      case CalendarViewMode.year:
+        return '${_displayedMonth.year}';
+      case CalendarViewMode.threeDay:
+        final start = _selectedDate.subtract(const Duration(days: 1));
+        final end = _selectedDate.add(const Duration(days: 1));
+        if (start.year == end.year && start.month == end.month) {
+          return '${_threeDayShortMonth(start)} ${start.day}-${end.day}, '
+              '${end.year}';
+        }
+        if (start.year == end.year) {
+          return '${_threeDayShortMonth(start)} ${start.day}-'
+              '${_threeDayShortMonth(end)} ${end.day}, ${end.year}';
+        }
+        return '${_threeDayShortMonth(start)} ${start.day}-'
+            '${_threeDayShortMonth(end)} ${end.day}, ${end.year}';
+      case CalendarViewMode.day:
+        return localizations.formatMediumDate(_selectedDate);
+      case CalendarViewMode.list:
+      case CalendarViewMode.month:
+      case CalendarViewMode.week:
+        return _calendarMonthNames[_displayedMonth.month - 1];
+    }
+  }
+
+  String _threeDayShortMonth(DateTime date) {
+    final name = _calendarShortMonthNames[date.month - 1];
+    return name == 'Sept' ? 'Sep' : name;
   }
 
   Widget _buildMoreMenu() {
@@ -2276,7 +2272,10 @@ class _CalendarScreenState extends State<CalendarScreen>
         final period = switch (_activeViewMode) {
           CalendarViewMode.year => 'year',
           CalendarViewMode.week => 'week',
-          _ => 'month',
+          CalendarViewMode.threeDay => 'day',
+          CalendarViewMode.day => 'day',
+          CalendarViewMode.list => 'month',
+          CalendarViewMode.month => 'month',
         };
         return [
           const PopupMenuItem(
@@ -2361,9 +2360,11 @@ class _CalendarScreenState extends State<CalendarScreen>
       builder: (context, constraints) {
         final cellCount = twoWeekPreview ? 14 : _monthGridCellCount();
         final rowCount = cellCount ~/ 7;
+        final textScale = MediaQuery.textScalerOf(context).scale(1);
+        final effectiveCompact = compact || textScale >= 1.5;
         final surfacePadding = transparentSurface
             ? 0.0
-            : compact
+            : effectiveCompact
             ? 2.0
             : 4.0;
         final cellExtent =
@@ -2392,7 +2393,7 @@ class _CalendarScreenState extends State<CalendarScreen>
               context,
               date,
               monthOnly: monthOnly,
-              compact: compact,
+              compact: effectiveCompact,
               monthContext: monthContext,
               selectedDateContext: selectedDateContext,
               occurrencesByDateContext: occurrencesByDateContext,
@@ -2542,6 +2543,8 @@ class _CalendarScreenState extends State<CalendarScreen>
         date.month == displayedMonth.month && date.year == displayedMonth.year;
     final weekend =
         date.weekday == DateTime.saturday || date.weekday == DateTime.sunday;
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedSurface = isDark ? const Color(0xFFF7F8FA) : colors.primary;
     final markerExtent = compact
         ? 11.0
         : eventAreaHeight <= 12
@@ -2550,7 +2553,9 @@ class _CalendarScreenState extends State<CalendarScreen>
     final dateColor = !inDisplayedMonth
         ? colors.onSurfaceVariant.withValues(alpha: 0.45)
         : selected
-        ? colors.onPrimary
+        ? isDark
+              ? const Color(0xFF171717)
+              : colors.onPrimary
         : today
         ? colors.onSurface
         : weekend
@@ -2583,14 +2588,20 @@ class _CalendarScreenState extends State<CalendarScreen>
         curve: Curves.easeOutCubic,
         decoration: BoxDecoration(
           color: selected
-              ? colors.primary
+              ? selectedSurface
               : today
               ? colors.primaryContainer.withValues(alpha: 0.2)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
           border: today
               ? Border.all(
-                  color: selected ? colors.onPrimary : colors.primary,
+                  color: selected
+                      ? isDark
+                            ? selectedSurface
+                            : colors.onPrimary
+                      : isDark
+                      ? colors.onSurface
+                      : colors.primary,
                   width: 1.5,
                 )
               : null,
@@ -2747,24 +2758,42 @@ class _CalendarScreenState extends State<CalendarScreen>
     }
     final count = occurrences.length;
     if (count <= 3) {
+      final allInitials = occurrences.every(
+        (occurrence) => _monthlyReminderUsesInitials(occurrence.reminder),
+      );
+      if (allInitials) {
+        return Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (final occurrence in occurrences.take(3))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: _buildMonthReminderIndicator(
+                    context,
+                    occurrence,
+                    compact: compact,
+                    eventAreaHeight: eventAreaHeight,
+                    selected: selected,
+                  ),
+                ),
+            ],
+          ),
+        );
+      }
       return Center(
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (final occurrence in occurrences.take(3))
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 1),
-                child: Container(
-                  width: compact ? 2 : 3,
-                  height: compact ? 2 : 3,
-                  decoration: BoxDecoration(
-                    color: CalendarColors.forReminder(occurrence.reminder.id)
-                        .foreground(theme.brightness == Brightness.dark),
-                    shape: BoxShape.circle,
-                    border: selected
-                        ? Border.all(color: theme.colorScheme.onPrimary)
-                        : null,
-                  ),
+              Expanded(
+                child: _buildMonthReminderIndicator(
+                  context,
+                  occurrence,
+                  compact: compact,
+                  eventAreaHeight: eventAreaHeight,
+                  selected: selected,
                 ),
               ),
           ],
@@ -2789,6 +2818,126 @@ class _CalendarScreenState extends State<CalendarScreen>
     );
   }
 
+  Widget _buildMonthReminderIndicator(
+    BuildContext context,
+    CalendarOccurrence occurrence, {
+    required bool compact,
+    required double eventAreaHeight,
+    required bool selected,
+  }) {
+    final theme = Theme.of(context);
+    final reminder = occurrence.reminder;
+    final reminderColor = CalendarColors.forReminder(reminder.id)
+        .foreground(theme.brightness == Brightness.dark);
+
+    if (_monthlyReminderUsesInitials(reminder)) {
+      final circleSize = compact
+          ? 10.0
+          : (eventAreaHeight * 0.30).clamp(16.0, 18.0).toDouble();
+      return Center(
+        child: Container(
+          key: ValueKey('calendar-month-reminder-initials-${reminder.id}'),
+          width: circleSize,
+          height: circleSize,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: reminderColor,
+            shape: BoxShape.circle,
+            border: selected
+                ? Border.all(color: theme.colorScheme.onPrimary, width: 1)
+                : null,
+          ),
+          child: Text(
+            _monthlyReminderInitials(reminder.title),
+            maxLines: 1,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: reminderColor.computeLuminance() > 0.5
+                  ? const Color(0xFF171717)
+                  : Colors.white,
+              fontSize: compact ? 5 : 7,
+              height: 1,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1),
+      child: Container(
+        width: double.infinity,
+        height: eventAreaHeight.clamp(12.0, 18.0),
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          color: reminderColor.withValues(
+            alpha: theme.brightness == Brightness.dark ? 0.88 : 0.18,
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          reminder.title,
+          key: ValueKey('calendar-month-reminder-name-${reminder.id}'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.left,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: selected
+                ? theme.colorScheme.onPrimary
+                : theme.brightness == Brightness.dark
+                ? reminderColor.computeLuminance() > 0.5
+                      ? const Color(0xFF171717)
+                      : Colors.white
+                : reminderColor,
+            fontSize: compact || eventAreaHeight < 10 ? 7 : 9,
+            height: 1,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _monthlyReminderUsesInitials(Reminder reminder) {
+    final recurrence = reminder.recurrenceRule;
+    if (recurrence.type == RecurrenceType.daily) {
+      return true;
+    }
+    if (recurrence.type != RecurrenceType.weekly) {
+      return false;
+    }
+
+    final weekdays = recurrence.weekdays.isNotEmpty
+        ? recurrence.weekdays.toSet()
+        : <int>{recurrence.dayOfWeek ?? reminder.dateTime.weekday};
+    return weekdays.where((weekday) => weekday >= 1 && weekday <= 7).length >=
+        3;
+  }
+
+  String _monthlyReminderInitials(String title) {
+    final words = title
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((word) => word.isNotEmpty)
+        .toList();
+    if (words.isEmpty) {
+      return '?';
+    }
+    if (words.length == 1) {
+      return _firstLetter(words.first);
+    }
+    return '${_firstLetter(words.first)}${_firstLetter(words.last)}';
+  }
+
+  String _firstLetter(String word) {
+    if (word.runes.isEmpty) {
+      return '';
+    }
+    return String.fromCharCode(word.runes.first).toUpperCase();
+  }
+
   void _openDayDetails(DateTime date) {
     _selectDate(date);
     _selectViewMode(CalendarViewMode.day);
@@ -2807,6 +2956,10 @@ class _CalendarScreenState extends State<CalendarScreen>
     final eventColor = CalendarColors.forReminder(occurrence.reminder.id);
     final recurrence = occurrence.reminder.recurrenceRule.type;
     final description = occurrence.reminder.description;
+    final time = MaterialLocalizations.of(context).formatTimeOfDay(
+      TimeOfDay.fromDateTime(occurrence.dateTime),
+      alwaysUse24HourFormat: true,
+    );
     return Padding(
       padding: EdgeInsets.only(bottom: dense ? 2 : 5),
       child: Material(
@@ -2830,13 +2983,7 @@ class _CalendarScreenState extends State<CalendarScreen>
                 SizedBox(
                   width: dense ? 39 : 63,
                   child: Text(
-                    dense
-                        ? MaterialLocalizations.of(context).formatTimeOfDay(
-                            TimeOfDay.fromDateTime(occurrence.dateTime),
-                            alwaysUse24HourFormat: true,
-                          )
-                        : TimeOfDay.fromDateTime(occurrence.dateTime)
-                              .format(context),
+                    time,
                     maxLines: 1,
                     overflow: TextOverflow.clip,
                     style:
@@ -2847,6 +2994,9 @@ class _CalendarScreenState extends State<CalendarScreen>
                               color: eventColor.foreground(dark),
                               fontSize: dense ? 9 : null,
                               fontWeight: FontWeight.w800,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                   ),
                 ),
@@ -2864,18 +3014,21 @@ class _CalendarScreenState extends State<CalendarScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        occurrence.reminder.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            (dense
-                                    ? theme.textTheme.labelSmall
-                                    : theme.textTheme.bodyMedium)
-                                ?.copyWith(
-                                  fontSize: dense ? 10 : null,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                      Tooltip(
+                        message: '${occurrence.reminder.title}, $time',
+                        child: Text(
+                          occurrence.reminder.title,
+                          maxLines: dense ? 2 : 3,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              (dense
+                                      ? theme.textTheme.labelSmall
+                                      : theme.textTheme.bodyMedium)
+                                  ?.copyWith(
+                                    fontSize: dense ? 10 : null,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                        ),
                       ),
                       if (!dense &&
                           description != null &&
@@ -2894,20 +3047,26 @@ class _CalendarScreenState extends State<CalendarScreen>
                 if (recurrence != RecurrenceType.none)
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: dense ? 1 : 3),
-                    child: Icon(
-                      Icons.repeat,
-                      size: dense ? 10 : 15,
-                      color: eventColor.foreground(dark),
+                    child: Semantics(
+                      label: 'Repeats',
+                      child: Icon(
+                        Icons.repeat,
+                        size: dense ? 10 : 15,
+                        color: eventColor.foreground(dark),
+                      ),
                     ),
                   ),
                 if (occurrence.reminder.notificationMode ==
                     ReminderNotificationMode.alarmAndNotification)
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: dense ? 1 : 3),
-                    child: Icon(
-                      Icons.alarm,
-                      size: dense ? 10 : 15,
-                      color: eventColor.foreground(dark),
+                    child: Semantics(
+                      label: 'Alarm',
+                      child: Icon(
+                        Icons.alarm,
+                        size: dense ? 10 : 15,
+                        color: eventColor.foreground(dark),
+                      ),
                     ),
                   ),
                 if (!dense)

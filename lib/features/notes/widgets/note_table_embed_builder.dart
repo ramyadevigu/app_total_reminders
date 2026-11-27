@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+
+import '../theme/note_card_colors.dart';
 
 class NoteTableEmbedBuilder extends quill.EmbedBuilder {
   const NoteTableEmbedBuilder();
@@ -37,8 +40,11 @@ class _EditableNoteTable extends StatefulWidget {
 }
 
 class _EditableNoteTableState extends State<_EditableNoteTable> {
+  static const _saveDelay = Duration(milliseconds: 600);
+
   late List<List<String>> _rows;
   late List<List<TextEditingController>> _cellControllers;
+  Timer? _saveTimer;
 
   @override
   void initState() {
@@ -63,6 +69,10 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
 
   @override
   void dispose() {
+    if (_saveTimer?.isActive ?? false) {
+      _replaceTable();
+    }
+    _saveTimer?.cancel();
     _disposeControllers();
     super.dispose();
   }
@@ -77,25 +87,39 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildTableActions(context),
-          Table(
-            border: TableBorder.all(color: colors.outlineVariant),
-            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-            children: [
-              for (var rowIndex = 0; rowIndex < _rows.length; rowIndex++)
-                TableRow(
-                  decoration: rowIndex == 0
-                      ? BoxDecoration(color: colors.surfaceContainerHighest)
-                      : null,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const minColumnWidth = 140.0;
+              final columnWidth = (constraints.maxWidth / _rows.first.length)
+                  .clamp(minColumnWidth, double.infinity)
+                  .toDouble();
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Table(
+                  border: TableBorder.all(color: colors.outlineVariant),
+                  defaultColumnWidth: FixedColumnWidth(columnWidth),
+                  defaultVerticalAlignment: TableCellVerticalAlignment.middle,
                   children: [
-                    for (
-                      var columnIndex = 0;
-                      columnIndex < _rows[rowIndex].length;
-                      columnIndex++
-                    )
-                      _buildCell(context, rowIndex, columnIndex),
+                    for (var rowIndex = 0; rowIndex < _rows.length; rowIndex++)
+                      TableRow(
+                        decoration: rowIndex == 0
+                            ? BoxDecoration(
+                                color: colors.surfaceContainerHighest,
+                              )
+                            : null,
+                        children: [
+                          for (
+                            var columnIndex = 0;
+                            columnIndex < _rows[rowIndex].length;
+                            columnIndex++
+                          )
+                            _buildCell(context, rowIndex, columnIndex),
+                        ],
+                      ),
                   ],
                 ),
-            ],
+              );
+            },
           ),
         ],
       ),
@@ -126,6 +150,11 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
           onPressed: _rows.first.length > 1 ? _removeColumn : null,
           icon: const Icon(Icons.view_column_outlined),
         ),
+        IconButton(
+          tooltip: 'Delete table',
+          onPressed: _deleteTable,
+          icon: const Icon(Icons.delete_outline),
+        ),
       ],
     );
   }
@@ -144,12 +173,13 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
           isDense: true,
           contentPadding: EdgeInsets.symmetric(vertical: 8),
         ),
-        style: rowIndex == 0
-            ? theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)
-            : theme.textTheme.bodyMedium,
+        style: (rowIndex == 0
+                ? theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)
+                : theme.textTheme.bodyMedium)
+            ?.copyWith(fontFamily: noteEditorFontFamily),
         onChanged: (value) {
           _rows[rowIndex][columnIndex] = value;
-          _replaceTable();
+          _scheduleSave();
         },
       ),
     );
@@ -202,13 +232,36 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
     _replaceTable();
   }
 
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(_saveDelay, _replaceTable);
+  }
+
   void _replaceTable() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
     final offset = widget.node.documentOffset;
+    // Keep the current selection and do not request editor focus, so a
+    // cell being edited keeps its caret and Backspace stays in the cell.
     widget.controller.replaceText(
       offset,
       1,
       quill.BlockEmbed(NoteTableEmbedBuilder.embedType, jsonEncode(_rows)),
-      null,
+      widget.controller.selection,
+      ignoreFocus: true,
+    );
+  }
+
+  void _deleteTable() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    final offset = widget.node.documentOffset;
+    widget.controller.replaceText(
+      offset,
+      1,
+      '',
+      TextSelection.collapsed(offset: offset),
+      ignoreFocus: true,
     );
   }
 
@@ -231,28 +284,30 @@ class _EditableNoteTableState extends State<_EditableNoteTable> {
 }
 
 List<List<String>> _decodeRows(Object? data) {
-  try {
-    final decoded = jsonDecode(data as String);
-    if (decoded is List && decoded.isNotEmpty) {
-      final rows = decoded
-          .whereType<List>()
-          .map((row) => row.map((cell) => cell.toString()).toList())
-          .where((row) => row.isNotEmpty)
-          .toList();
-      if (rows.isNotEmpty) {
-        final columnCount = rows
-            .map((row) => row.length)
-            .reduce((left, right) => left > right ? left : right);
-        return [
-          for (final row in rows)
-            [...row, ...List<String>.filled(columnCount - row.length, '')],
-        ];
+  if (data is String) {
+    try {
+        final decoded = jsonDecode(data);
+        if (decoded is List && decoded.isNotEmpty) {
+          final rows = decoded
+              .whereType<List>()
+              .map((row) => row.map((cell) => cell.toString()).toList())
+              .where((row) => row.isNotEmpty)
+              .toList();
+          if (rows.isNotEmpty) {
+            final columnCount = rows
+                .map((row) => row.length)
+                .reduce((left, right) => left > right ? left : right);
+            return [
+              for (final row in rows)
+                [...row, ...List<String>.filled(columnCount - row.length, '')],
+            ];
+          }
       }
+    } on FormatException {
+        // Fall through to a safe table shape for older or corrupted notes.
     }
-  } on FormatException {
-    // Fall through to a safe table shape for older or corrupted notes.
   }
-  return const [
+  return [
     ['Column 1', 'Column 2'],
     ['Value', 'Value'],
   ];

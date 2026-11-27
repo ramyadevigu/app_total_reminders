@@ -15,12 +15,14 @@ class TimerScreen extends StatefulWidget {
     required this.appMenu,
     this.navigationDrawer,
     this.useInternalNavigationDrawer = true,
+    this.showAppBar = true,
     this.onTimerFinished,
   });
 
   final Widget appMenu;
   final Widget? navigationDrawer;
   final bool useInternalNavigationDrawer;
+  final bool showAppBar;
   final Future<void> Function(String timerLabel)? onTimerFinished;
 
   @override
@@ -298,23 +300,7 @@ class _TimerScreenState extends State<TimerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      drawer: widget.useInternalNavigationDrawer
-          ? widget.navigationDrawer
-          : null,
-      appBar: AppBar(
-        title: const Text('Timers'),
-        leading: Builder(
-          builder: (context) => IconButton(
-            key: const ValueKey('global-navigation-button'),
-            tooltip: 'Open navigation menu',
-            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
-            icon: const Icon(Icons.menu_rounded),
-          ),
-        ),
-        actions: [widget.appMenu],
-      ),
-      body: SafeArea(
+    final body = SafeArea(
         child: _isLoading
             ? const Center(child: CircularProgressIndicator())
             : _savedTimers.isEmpty
@@ -341,13 +327,37 @@ class _TimerScreenState extends State<TimerScreen> {
                   );
                 },
               ),
-      ),
-      floatingActionButton: FloatingActionButton(
+      );
+    final floatingActionButton = FloatingActionButton(
         key: const ValueKey('timer-add'),
         tooltip: 'Add timer',
         onPressed: _showAddTimerSheet,
         child: const Icon(Icons.add),
+      );
+    if (!widget.showAppBar) {
+      return Scaffold(
+        body: body,
+        floatingActionButton: floatingActionButton,
+      );
+    }
+    return Scaffold(
+      drawer: widget.useInternalNavigationDrawer
+          ? widget.navigationDrawer
+          : null,
+      appBar: AppBar(
+        title: const Text('Timers'),
+        leading: Builder(
+          builder: (context) => IconButton(
+            key: const ValueKey('global-navigation-button'),
+            tooltip: 'Open navigation menu',
+            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
+            icon: const Icon(Icons.menu_rounded),
+          ),
+        ),
+        actions: [widget.appMenu],
       ),
+      body: body,
+      floatingActionButton: floatingActionButton,
     );
   }
 }

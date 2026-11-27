@@ -234,20 +234,7 @@ void main() {
       );
       await _pumpFrames(tester);
 
-      expect(find.text('Delete reminder?'), findsOneWidget);
-      await tester.tap(find.text('Cancel'));
-      await _pumpFrames(tester);
-      expect(find.text('Edited reminder'), findsOneWidget);
-
-      await tester.tap(reminderMenu);
-      await _pumpFrames(tester);
-      await tester.tap(
-        find.byKey(ValueKey('delete-reminder-$editedReminderId')),
-      );
-      await _pumpFrames(tester);
-      await tester.tap(find.text('Delete').last);
-      await _pumpFrames(tester);
-
+      expect(find.text('Delete reminder?'), findsNothing);
       expect(find.text('Edited reminder'), findsNothing);
       expect(await storage.getReminders(), hasLength(4));
       expect(
@@ -256,6 +243,62 @@ void main() {
       );
     },
   );
+
+  testWidgets('swipe-deletes only the swiped reminder without a dialog', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = FakeReminderNotificationScheduler();
+    final storage = ReminderStorage(notificationScheduler: scheduler);
+    await storage.addReminder(
+      _reminder(id: 'first', title: 'First', dateTime: DateTime(2026, 10, 1, 9)),
+    );
+    await storage.addReminder(
+      _reminder(id: 'second', title: 'Second', dateTime: DateTime(2026, 10, 1, 10)),
+    );
+    await storage.addReminder(
+      _reminder(id: 'third', title: 'Third', dateTime: DateTime(2026, 10, 1, 11)),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: lightTheme,
+        home: RemindersScreen(storage: storage),
+      ),
+    );
+    await _pumpFrames(tester);
+
+    await tester.drag(
+      find.byKey(const ValueKey('reminder-dismiss-second')),
+      const Offset(-600, 0),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await _pumpFrames(tester);
+
+    expect(find.text('Delete reminder?'), findsNothing);
+    expect(find.text('Second'), findsNothing);
+    expect(find.text('First'), findsOneWidget);
+    expect(find.text('Third'), findsOneWidget);
+    expect(
+      (await storage.getReminders()).map((reminder) => reminder.id).toSet(),
+      {'first', 'third'},
+    );
+
+    expect(find.text('Undo'), findsOneWidget);
+    tester.widget<SnackBarAction>(find.byType(SnackBarAction)).onPressed();
+    await _pumpUntilFound(tester, find.text('Second'));
+
+    expect(find.text('Unable to restore the reminder.'), findsNothing);
+    expect(find.text('Second'), findsOneWidget);
+    expect(
+      (await tester.runAsync(() => storage.getReminders()))!
+          .map((reminder) => reminder.id)
+          .toSet(),
+      {'first', 'second', 'third'},
+    );
+  });
+
 
   testWidgets('shows a designed empty state with an add action', (
     tester,
@@ -297,6 +340,17 @@ void main() {
 Future<void> _pumpFrames(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 350));
+}
+
+/// Real I/O (SharedPreferences) completes outside the fake-async zone, so
+/// alternate real delays with pumps until [finder] appears.
+Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
+  for (var attempt = 0; attempt < 200 && finder.evaluate().isEmpty; attempt++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
 }
 
 class _RecoveringReminderStorage extends ReminderStorage {

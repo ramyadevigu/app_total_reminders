@@ -556,7 +556,7 @@ class _NotebookDetailScreenState extends State<NotebookDetailScreen> {
           note.textColor,
         );
         return Card(
-          color: noteCardSurfaceColor(theme, note.color),
+          color: noteCardNeutralSurfaceColor(theme),
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
@@ -656,7 +656,7 @@ class _NotebookDetailScreenState extends State<NotebookDetailScreen> {
           note.textColor,
         );
         return Card(
-          color: noteCardSurfaceColor(theme, note.color),
+          color: noteCardNeutralSurfaceColor(theme),
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
@@ -876,7 +876,7 @@ class _NotebookDetailScreenState extends State<NotebookDetailScreen> {
       note.textColor,
     );
     return Card(
-      color: noteCardSurfaceColor(theme, note.color),
+      color: noteCardNeutralSurfaceColor(theme),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),

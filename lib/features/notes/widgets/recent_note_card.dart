@@ -44,7 +44,7 @@ class RecentNoteCard extends StatelessWidget {
         child: Ink(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: noteCardSurfaceColor(theme, note.note.color),
+            color: noteCardNeutralSurfaceColor(theme),
             borderRadius: borderRadius,
             border: Border.all(
               color: note.note.isPinned
@@ -147,7 +147,7 @@ class RecentNoteCard extends StatelessWidget {
                   maxLines: compact ? 2 : 3,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: cardForeground,
+                    color: colorScheme.onSurfaceVariant,
                   ),
                 ),
               ),
@@ -217,7 +217,7 @@ class RecentNoteCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.end,
                       style: theme.textTheme.labelSmall?.copyWith(
-                        color: cardForeground,
+                        color: colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),

@@ -1,4 +1,5 @@
 import 'package:app_smarana/app/app.dart';
+import 'package:app_smarana/app/main_navigation.dart';
 import 'package:app_smarana/features/notes/models/note_workspace_models.dart';
 import 'package:app_smarana/features/notes/services/note_workspace_storage.dart';
 import 'package:app_smarana/widgets/app_navigation_drawer.dart';
@@ -17,15 +18,16 @@ class _CountingWorkspaceStorage extends NoteWorkspaceStorage {
 }
 
 void main() {
-  testWidgets('My Day is drawer-only and the drawer covers the shell height', (
+  testWidgets('four bottom tabs render and the drawer covers the shell height', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
     await tester.pumpAndSettle();
 
-    expect(find.byType(NavigationDestination), findsNWidgets(5));
-    expect(find.byKey(const ValueKey('nav-my-day')), findsNothing);
+    expect(find.byType(MainNavigationBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('nav-my-day')), findsOneWidget);
+    expect(find.byKey(const ValueKey('nav-time')), findsOneWidget);
 
     await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pumpAndSettle();
@@ -40,7 +42,26 @@ void main() {
     );
   });
 
-  testWidgets('selecting My Day opens its workspace without changing tabs', (
+  testWidgets('selecting My Day opens its bottom-tab workspace', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('nav-my-day')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('My Day'), findsWidgets);
+    expect(find.byType(MainNavigationBar), findsOneWidget);
+    expect(find.byKey(const ValueKey('nav-calendar')), findsOneWidget);
+    final navigationBar = tester.widget<MainNavigationBar>(
+      find.byType(MainNavigationBar),
+    );
+    expect(navigationBar.selectedIndex, 1);
+  });
+
+  testWidgets('drawer header opens the local Account Settings profile', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -49,28 +70,12 @@ void main() {
 
     await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('navigation-myDay')));
-    await tester.pumpAndSettle();
 
-    expect(find.text('My Day'), findsOneWidget);
-    expect(find.byType(NavigationDestination), findsNWidgets(5));
-    expect(find.byKey(const ValueKey('nav-calendar')), findsOneWidget);
-    final navigationBar = tester.widget<NavigationBar>(
-      find.byType(NavigationBar),
+    expect(find.text('Local profile'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('navigation-profile-header')),
+      findsOneWidget,
     );
-    expect(navigationBar.indicatorColor, Colors.transparent);
-  });
-
-  testWidgets('drawer header shows the app name, not Profile', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('Open navigation menu'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Total Reminders'), findsOneWidget);
-    expect(find.text('Profile'), findsOneWidget);
   });
 
   testWidgets('drawer reloads notebooks only when the workspace changes', (

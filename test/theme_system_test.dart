@@ -333,7 +333,7 @@ void main() {
       for (var frame = 0; frame < 6; frame++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      await tester.tap(find.byKey(const ValueKey('nav-alarms')));
+      await tester.tap(find.byKey(const ValueKey('nav-time')));
       for (var frame = 0; frame < 6; frame++) {
         await tester.pump(const Duration(milliseconds: 100));
       }

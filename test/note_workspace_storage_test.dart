@@ -436,6 +436,19 @@ void main() {
     },
   );
 
+  test('maps legacy red note text to white', () {
+    NoteEntry readTextColor(Object? value) => NoteEntry.fromJson({
+      'id': 'note-1',
+      'notebookId': 'notebook',
+      'createdAt': DateTime(2026, 10, 1).toIso8601String(),
+      'textColor': value,
+    });
+
+    expect(readTextColor('red').textColor, NoteTextColor.white);
+    expect(readTextColor('white').textColor, NoteTextColor.white);
+    expect(readTextColor('unknown').textColor, NoteTextColor.defaultText);
+  });
+
   test('assigns new note colors with a balanced palette', () {
     final notes = <NoteEntry>[];
     final selected = <NoteCardColor>[];

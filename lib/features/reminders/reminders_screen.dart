@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'models/reminder.dart';
@@ -12,6 +14,7 @@ class RemindersScreen extends StatefulWidget {
   final Widget? appMenu;
   final Widget? navigationDrawer;
   final bool useInternalNavigationDrawer;
+  final bool showAppBar;
 
   const RemindersScreen({
     super.key,
@@ -20,6 +23,7 @@ class RemindersScreen extends StatefulWidget {
     this.appMenu,
     this.navigationDrawer,
     this.useInternalNavigationDrawer = true,
+    this.showAppBar = true,
   });
 
   @override
@@ -46,6 +50,7 @@ class _RemindersScreenState extends State<RemindersScreen> {
   late final ReminderStorage _storage;
   late Future<List<Reminder>> _reminders;
   bool _showCompleted = false;
+  final Set<String> _pendingDeleteIds = {};
 
   @override
   void initState() {
@@ -77,45 +82,67 @@ class _RemindersScreenState extends State<RemindersScreen> {
     }
   }
 
-  Future<void> _deleteReminder(Reminder reminder) async {
+  /// Hides [reminder] from the list immediately, then deletes it from storage.
+  void _removeReminderFromList(Reminder reminder) {
+    setState(() => _pendingDeleteIds.add(reminder.id));
+    unawaited(_deleteReminderWithUndo(reminder));
+  }
+
+  Future<void> _deleteReminderWithUndo(Reminder reminder) async {
+    final messenger = ScaffoldMessenger.of(context);
     try {
       await _storage.deleteReminder(reminder.id);
-
-      if (mounted) {
-        setState(_loadReminders);
-      }
     } catch (_) {
       if (mounted) {
-        setState(_loadReminders);
-        ScaffoldMessenger.of(context).showSnackBar(
+        setState(() => _pendingDeleteIds.remove(reminder.id));
+        messenger.showSnackBar(
           const SnackBar(content: Text('Unable to delete the reminder.')),
         );
       }
+      return;
     }
+
+    if (!mounted) {
+      return;
+    }
+
+    // The id stays pending: FutureBuilder keeps the previous snapshot until it
+    // subscribes to the new future, so clearing it early would resurrect the item.
+    setState(() {
+      _reminders = _storage.getReminders();
+    });
+
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Deleted "${reminder.title}"'),
+          duration: const Duration(seconds: 5),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => _undoDeleteReminder(reminder),
+          ),
+        ),
+      );
   }
 
-  Future<void> _confirmDeleteReminder(Reminder reminder) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        icon: const Icon(Icons.delete_outline),
-        title: const Text('Delete reminder?'),
-        content: Text('Delete "${reminder.title}"? This cannot be undone.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _undoDeleteReminder(Reminder reminder) async {
+    try {
+      await _storage.addReminder(reminder);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to restore the reminder.')),
+        );
+      }
+      return;
+    }
 
-    if (confirmed == true && mounted) {
-      await _deleteReminder(reminder);
+    if (mounted) {
+      setState(() {
+        _pendingDeleteIds.remove(reminder.id);
+        _loadReminders();
+      });
     }
   }
 
@@ -358,189 +385,211 @@ class _RemindersScreenState extends State<RemindersScreen> {
     final description = reminder.description?.trim();
     final repeats = reminder.recurrenceRule.type != RecurrenceType.none;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0,
-      color: reminder.enabled
-          ? Color.alphaBlend(
-              colorScheme.primary.withValues(alpha: 0.06),
-              colorScheme.surfaceContainerLow,
-            )
-          : colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: reminder.enabled
-              ? colorScheme.primary.withValues(alpha: 0.22)
-              : colorScheme.outlineVariant.withValues(alpha: 0.42),
+    return Dismissible(
+      key: ValueKey('reminder-dismiss-${reminder.id}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 24),
+        decoration: BoxDecoration(
+          color: colorScheme.errorContainer,
+          borderRadius: BorderRadius.circular(16),
         ),
+        child: Icon(Icons.delete_outline, color: colorScheme.onErrorContainer),
       ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () => _openEditReminder(reminder),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 12, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Text(
-                    '$hour:$minute',
-                    style: theme.textTheme.displaySmall?.copyWith(
-                      fontWeight: FontWeight.w400,
-                      height: 1,
-                      color: reminder.enabled
-                          ? colorScheme.onSurface
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      period,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+      onDismissed: (_) => _removeReminderFromList(reminder),
+      child: Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        color: reminder.enabled
+            ? Color.alphaBlend(
+                colorScheme.primary.withValues(alpha: 0.06),
+                colorScheme.surfaceContainerLow,
+              )
+            : colorScheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: reminder.enabled
+                ? colorScheme.primary.withValues(alpha: 0.22)
+                : colorScheme.outlineVariant.withValues(alpha: 0.42),
+          ),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _openEditReminder(reminder),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 12, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Text(
+                      '$hour:$minute',
+                      style: theme.textTheme.displaySmall?.copyWith(
+                        fontWeight: FontWeight.w400,
+                        height: 1,
+                        color: reminder.enabled
+                            ? colorScheme.onSurface
+                            : colorScheme.onSurfaceVariant,
                       ),
                     ),
-                  ),
-                  const Spacer(),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        reminder.enabled ? 'Enabled' : 'Disabled',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: reminder.enabled
-                              ? colorScheme.primary
-                              : colorScheme.onSurfaceVariant,
+                    const SizedBox(width: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        period,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      Semantics(
-                        label: reminder.enabled
-                            ? 'Disable ${reminder.title}'
-                            : 'Enable ${reminder.title}',
-                        child: Switch(
-                          key: ValueKey('reminder-switch-${reminder.id}'),
-                          value: reminder.enabled,
-                          activeTrackColor: colorScheme.primary,
-                          activeThumbColor: colorScheme.onPrimary,
-                          inactiveTrackColor: colorScheme.surfaceContainerHigh,
-                          inactiveThumbColor: colorScheme.onSurfaceVariant,
-                          onChanged: (value) {
-                            _updateReminder(reminder.copyWith(enabled: value));
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  PopupMenuButton<String>(
-                    key: ValueKey('reminder-menu-${reminder.id}'),
-                    tooltip: 'More actions for ${reminder.title}',
-                    onSelected: (action) {
-                      if (action == 'edit') {
-                        _openEditReminder(reminder);
-                      } else if (action == 'delete') {
-                        _confirmDeleteReminder(reminder);
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      const PopupMenuItem<String>(
-                        value: 'edit',
-                        child: ListTile(
-                          leading: Icon(Icons.edit_outlined),
-                          title: Text('Edit'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                      PopupMenuItem<String>(
-                        key: ValueKey('delete-reminder-${reminder.id}'),
-                        value: 'delete',
-                        child: const ListTile(
-                          leading: Icon(Icons.delete_outline),
-                          title: Text('Delete'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Checkbox(
-                    value: reminder.isCompleted,
-                    semanticLabel: reminder.isCompleted
-                        ? 'Mark ${reminder.title} active'
-                        : 'Mark ${reminder.title} complete',
-                    onChanged: (value) {
-                      if (value == null) {
-                        return;
-                      }
-                      if (value) {
-                        _completeReminder(reminder);
-                      } else {
-                        _updateReminder(reminder.copyWith(isCompleted: false));
-                      }
-                    },
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                    const Spacer(),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          reminder.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w500,
-                            decoration: reminder.isCompleted
-                                ? TextDecoration.lineThrough
-                                : null,
+                          reminder.enabled ? 'Enabled' : 'Disabled',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: reminder.enabled
+                                ? colorScheme.primary
+                                : colorScheme.onSurfaceVariant,
                           ),
                         ),
-                        if (description != null && description.isNotEmpty) ...[
-                          const SizedBox(height: 4),
+                        Semantics(
+                          label: reminder.enabled
+                              ? 'Disable ${reminder.title}'
+                              : 'Enable ${reminder.title}',
+                          child: Switch(
+                            key: ValueKey('reminder-switch-${reminder.id}'),
+                            value: reminder.enabled,
+                            activeTrackColor: colorScheme.primary,
+                            activeThumbColor: colorScheme.onPrimary,
+                            inactiveTrackColor:
+                                colorScheme.surfaceContainerHigh,
+                            inactiveThumbColor: colorScheme.onSurfaceVariant,
+                            onChanged: (value) {
+                              _updateReminder(
+                                reminder.copyWith(enabled: value),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    PopupMenuButton<String>(
+                      key: ValueKey('reminder-menu-${reminder.id}'),
+                      tooltip: 'More actions for ${reminder.title}',
+                      onSelected: (action) {
+                        if (action == 'edit') {
+                          _openEditReminder(reminder);
+                        } else if (action == 'delete') {
+                          _removeReminderFromList(reminder);
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        const PopupMenuItem<String>(
+                          value: 'edit',
+                          child: ListTile(
+                            leading: Icon(Icons.edit_outlined),
+                            title: Text('Edit'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                        PopupMenuItem<String>(
+                          key: ValueKey('delete-reminder-${reminder.id}'),
+                          value: 'delete',
+                          child: const ListTile(
+                            leading: Icon(Icons.delete_outline),
+                            title: Text('Delete'),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Checkbox(
+                      value: reminder.isCompleted,
+                      semanticLabel: reminder.isCompleted
+                          ? 'Mark ${reminder.title} active'
+                          : 'Mark ${reminder.title} complete',
+                      onChanged: (value) {
+                        if (value == null) {
+                          return;
+                        }
+                        if (value) {
+                          _completeReminder(reminder);
+                        } else {
+                          _updateReminder(
+                            reminder.copyWith(isCompleted: false),
+                          );
+                        }
+                      },
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                           Text(
-                            description,
+                            reminder.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w500,
+                              decoration: reminder.isCompleted
+                                  ? TextDecoration.lineThrough
+                                  : null,
                             ),
                           ),
+                          if (description != null &&
+                              description.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              description,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 56),
+                  child: _ReminderDetail(
+                    icon: repeats
+                        ? Icons.repeat
+                        : Icons.calendar_today_outlined,
+                    label: repeats ? _recurrenceLabel(reminder) : dateText,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (reminder.isCompleted) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 56),
+                    child: Text(
+                      'Completed',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colorScheme.primary,
+                      ),
                     ),
                   ),
                 ],
-              ),
-              Padding(
-                padding: const EdgeInsets.only(left: 56),
-                child: _ReminderDetail(
-                  icon: repeats ? Icons.repeat : Icons.calendar_today_outlined,
-                  label: repeats ? _recurrenceLabel(reminder) : dateText,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-              if (reminder.isCompleted) ...[
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.only(left: 56),
-                  child: Text(
-                    'Completed',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -549,26 +598,11 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      drawer: widget.useInternalNavigationDrawer
-          ? widget.navigationDrawer
-          : null,
-      appBar: AppBar(
-        title: Text(widget.title),
-        leading: Builder(
-          builder: (context) => IconButton(
-            key: const ValueKey('global-navigation-button'),
-            tooltip: 'Open navigation menu',
-            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
-            icon: const Icon(Icons.menu_rounded),
-          ),
-        ),
-        actions: [?widget.appMenu],
-      ),
-      body: FutureBuilder<List<Reminder>>(
+    final body = FutureBuilder<List<Reminder>>(
         future: _reminders,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (!snapshot.hasData &&
+              snapshot.connectionState == ConnectionState.waiting) {
             return _buildLoadingState();
           }
 
@@ -578,6 +612,9 @@ class _RemindersScreenState extends State<RemindersScreen> {
 
           final remindersById = <String, Reminder>{};
           for (final reminder in snapshot.data ?? <Reminder>[]) {
+            if (_pendingDeleteIds.contains(reminder.id)) {
+              continue;
+            }
             remindersById.putIfAbsent(reminder.id, () => reminder);
           }
           final reminders = remindersById.values.toList();
@@ -655,13 +692,37 @@ class _RemindersScreenState extends State<RemindersScreen> {
             ),
           );
         },
-      ),
-      floatingActionButton: FloatingActionButton(
+      );
+    final floatingActionButton = FloatingActionButton(
         heroTag: 'alarms-add-reminder',
         onPressed: _openAddReminder,
         tooltip: 'Add reminder',
         child: const Icon(Icons.add),
+      );
+    if (!widget.showAppBar) {
+      return Scaffold(
+        body: body,
+        floatingActionButton: floatingActionButton,
+      );
+    }
+    return Scaffold(
+      drawer: widget.useInternalNavigationDrawer
+          ? widget.navigationDrawer
+          : null,
+      appBar: AppBar(
+        title: Text(widget.title),
+        leading: Builder(
+          builder: (context) => IconButton(
+            key: const ValueKey('global-navigation-button'),
+            tooltip: 'Open navigation menu',
+            onPressed: () => AppNavigationDrawerHost.openDrawer(context),
+            icon: const Icon(Icons.menu_rounded),
+          ),
+        ),
+        actions: [?widget.appMenu],
       ),
+      body: body,
+      floatingActionButton: floatingActionButton,
     );
   }
 }

@@ -1,9 +1,12 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../features/auth/services/profile_name_store.dart';
+import '../features/auth/widgets/google_profile_avatar.dart';
 import '../features/notes/models/note_workspace_models.dart';
 import '../features/notes/services/note_workspace_storage.dart';
 
@@ -114,6 +117,28 @@ class _AppNavigationDrawerState extends State<AppNavigationDrawer> {
     });
   }
 
+  Widget _buildHeader(BuildContext context) {
+    final user = _currentUser();
+    return _NavigationHeader(
+      key: const ValueKey('navigation-profile-header'),
+      user: user,
+      onTap: () {
+        Scaffold.of(context).closeDrawer();
+        if (widget.selectedDestination != AppNavigationDestination.profile) {
+          widget.onDestinationSelected(AppNavigationDestination.profile);
+        }
+      },
+    );
+  }
+
+  User? _currentUser() {
+    try {
+      return FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<Notebook>> _loadNotebooks() {
     return (widget.workspaceStorage ?? NoteWorkspaceStorage()).loadWorkspace();
   }
@@ -144,30 +169,7 @@ class _AppNavigationDrawerState extends State<AppNavigationDrawer> {
                     return ListView(
                       padding: const EdgeInsets.fromLTRB(12, 16, 12, 20),
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 6, 12, 18),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.event_note_rounded,
-                                size: 28,
-                                color: colors.primary,
-                              ),
-                              const SizedBox(width: 12),
-                              Text(
-                                'Total Reminders',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ],
-                          ),
-                        ),
-                        _destinationTile(
-                          context,
-                          AppNavigationDestination.profile,
-                          Icons.account_circle_outlined,
-                          'Profile',
-                        ),
+                        _buildHeader(context),
                         _destinationTile(
                           context,
                           AppNavigationDestination.search,
@@ -363,6 +365,95 @@ class _AppNavigationDrawerState extends State<AppNavigationDrawer> {
       child: Divider(
         height: 1,
         color: Theme.of(context).colorScheme.outlineVariant,
+      ),
+    );
+  }
+}
+
+class _NavigationHeader extends StatefulWidget {
+  const _NavigationHeader({super.key, required this.user, required this.onTap});
+
+  final User? user;
+  final VoidCallback onTap;
+
+  @override
+  State<_NavigationHeader> createState() => _NavigationHeaderState();
+}
+
+class _NavigationHeaderState extends State<_NavigationHeader> {
+  final _nameStore = ProfileNameStore.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadName();
+  }
+
+  @override
+  void didUpdateWidget(_NavigationHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user?.uid != widget.user?.uid) {
+      _loadName();
+    }
+  }
+
+  void _loadName() {
+    final user = widget.user;
+    final userId = user?.uid ?? ProfileNameStore.localUserId;
+    _nameStore
+        .load(
+          userId: userId,
+          googleName: user?.displayName ?? '',
+        )
+        .catchError((Object _) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final user = widget.user;
+    final userId = user?.uid ?? ProfileNameStore.localUserId;
+    final googleName = user?.displayName ?? '';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 14),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: widget.onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            child: Row(
+              children: [
+                GoogleProfileAvatar(user: user, radius: 24),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ListenableBuilder(
+                    listenable: _nameStore,
+                    builder: (context, _) {
+                      final name = _nameStore.nameFor(
+                        userId: userId,
+                        googleName: googleName,
+                      );
+                      return Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

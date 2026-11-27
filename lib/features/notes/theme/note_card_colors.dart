@@ -112,23 +112,31 @@ Color noteCardSurfaceColor(ThemeData theme, NoteCardColor noteColor) {
   return palette.colorFor(noteColor);
 }
 
+/// Neutral surface shared by every note card, independent of the note's
+/// color. Note colors no longer tint card backgrounds.
+Color noteCardNeutralSurfaceColor(ThemeData theme) {
+  return theme.colorScheme.surfaceContainerLow;
+}
+
+const noteEditorFontFamily = 'Roboto';
+
 Color noteCardForegroundColor(
   ThemeData theme,
   NoteCardColor noteColor, [
   NoteTextColor textColor = NoteTextColor.defaultText,
 ]) {
-  final background = noteCardSurfaceColor(theme, noteColor);
+  final background = noteCardNeutralSurfaceColor(theme);
+  if (textColor == NoteTextColor.defaultText) {
+    return theme.colorScheme.onSurface;
+  }
   final hue = switch (textColor) {
-    NoteTextColor.defaultText => null,
+    NoteTextColor.defaultText => theme.colorScheme.onSurface,
     NoteTextColor.charcoal => const Color(0xFF5F6368),
     NoteTextColor.blue => const Color(0xFF1A73E8),
     NoteTextColor.green => const Color(0xFF188038),
-    NoteTextColor.red => const Color(0xFFC5221F),
+    NoteTextColor.white => const Color(0xFFFFFFFF),
     NoteTextColor.purple => const Color(0xFF7654C8),
   };
-  if (hue == null) {
-    return AppColors.highContrastForeground(background);
-  }
 
   final isLight = theme.brightness == Brightness.light;
   final initialLightness = isLight ? 0.28 : 0.78;
@@ -155,7 +163,7 @@ Color noteTextColorSwatch(ThemeData theme, NoteTextColor textColor) {
     NoteTextColor.charcoal => const Color(0xFF5F6368),
     NoteTextColor.blue => const Color(0xFF1A73E8),
     NoteTextColor.green => const Color(0xFF188038),
-    NoteTextColor.red => const Color(0xFFC5221F),
+    NoteTextColor.white => const Color(0xFFFFFFFF),
     NoteTextColor.purple => const Color(0xFF7654C8),
   };
   return HSLColor.fromColor(base)
