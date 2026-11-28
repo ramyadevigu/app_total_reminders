@@ -101,6 +101,10 @@ class Reminder {
   final int snoozeDurationMinutes;
   final DateTime? snoozedUntil;
   final DateTime createdAt;
+  final bool isAllDay;
+  final int durationMinutes;
+  final DateTime? allDayEndDate;
+  final String? timeZoneId;
 
   const Reminder({
     required this.id,
@@ -117,6 +121,10 @@ class Reminder {
     this.snoozeDurationMinutes = 15,
     this.snoozedUntil,
     required this.createdAt,
+    this.isAllDay = false,
+    this.durationMinutes = 60,
+    this.allDayEndDate,
+    this.timeZoneId,
   });
 
   Reminder copyWith({
@@ -131,6 +139,12 @@ class Reminder {
     int? snoozeDurationMinutes,
     DateTime? snoozedUntil,
     bool clearSnoozedUntil = false,
+    bool? isAllDay,
+    int? durationMinutes,
+    DateTime? allDayEndDate,
+    bool clearAllDayEndDate = false,
+    String? timeZoneId,
+    bool clearTimeZoneId = false,
   }) {
     return Reminder(
       id: id,
@@ -150,6 +164,12 @@ class Reminder {
           ? null
           : snoozedUntil ?? this.snoozedUntil,
       createdAt: createdAt,
+      isAllDay: isAllDay ?? this.isAllDay,
+      durationMinutes: durationMinutes ?? this.durationMinutes,
+      allDayEndDate: clearAllDayEndDate
+          ? null
+          : allDayEndDate ?? this.allDayEndDate,
+      timeZoneId: clearTimeZoneId ? null : timeZoneId ?? this.timeZoneId,
     );
   }
 
@@ -169,6 +189,10 @@ class Reminder {
       'snoozeDurationMinutes': snoozeDurationMinutes,
       'snoozedUntil': snoozedUntil?.toIso8601String(),
       'createdAt': createdAt.toIso8601String(),
+      'isAllDay': isAllDay,
+      'durationMinutes': durationMinutes,
+      'allDayEndDate': allDayEndDate?.toIso8601String(),
+      'timeZoneId': timeZoneId,
     };
   }
 
@@ -206,6 +230,16 @@ class Reminder {
           15,
       snoozedUntil: _dateTimeFromJson(json['snoozedUntil']),
       createdAt: _dateTimeFromJson(json['createdAt']) ?? dateTime,
+      isAllDay: json['isAllDay'] is bool ? json['isAllDay'] as bool : false,
+      durationMinutes:
+          _readInteger(json['durationMinutes'], minimum: 1, maximum: 1440) ??
+          60,
+      allDayEndDate: _dateTimeFromJson(json['allDayEndDate']),
+      timeZoneId: json['timeZoneId'] is String
+          ? (json['timeZoneId'] as String).trim().isEmpty
+                ? null
+                : (json['timeZoneId'] as String).trim()
+          : null,
     );
   }
 }

@@ -288,6 +288,61 @@ void main() {
     expect(updated.snoozeDurationMinutes, 10);
   });
 
+  testWidgets('saves all-day and timed-duration fields', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = ReminderStorage(
+      notificationScheduler: FakeReminderNotificationScheduler(),
+    );
+
+    await _openForm(
+      tester,
+      storage: storage,
+      initialDate: DateTime(2030, 1, 15),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('title-field')),
+      'All-day event',
+    );
+    final allDay = find.byKey(const ValueKey('all-day-option'));
+    await tester.ensureVisible(allDay);
+    await tester.tap(allDay);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('time-field')), findsNothing);
+    expect(find.byKey(const ValueKey('duration-field')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('all-day-end-date-field')),
+      findsOneWidget,
+    );
+
+    await _saveForm(tester);
+    final allDayReminder = (await storage.getReminders()).single;
+    expect(allDayReminder.isAllDay, isTrue);
+    expect(allDayReminder.durationMinutes, 60);
+    expect(allDayReminder.allDayEndDate, isNull);
+    expect(allDayReminder.timeZoneId, isNull);
+
+    await _openForm(
+      tester,
+      storage: storage,
+      reminder: allDayReminder,
+      initialDate: DateTime(2030, 1, 15),
+    );
+    await tester.tap(allDay);
+    await tester.pumpAndSettle();
+    final duration = find.byKey(const ValueKey('duration-field'));
+    await tester.ensureVisible(duration);
+    await tester.tap(duration);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 hr 30 min').last);
+    await tester.pumpAndSettle();
+    await _saveForm(tester);
+
+    final timedReminder = (await storage.getReminders()).single;
+    expect(timedReminder.isAllDay, isFalse);
+    expect(timedReminder.durationMinutes, 90);
+  });
+
   testWidgets('saves custom snooze durations in hours and minutes', (
     tester,
   ) async {

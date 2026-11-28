@@ -518,10 +518,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  String _notificationModeLabel(ReminderNotificationMode mode) => switch (mode) {
-    ReminderNotificationMode.alarmAndNotification => 'Alarm + Notification',
-    ReminderNotificationMode.notificationOnly => 'Notification only',
-  };
+  String _notificationModeLabel(ReminderNotificationMode mode) =>
+      switch (mode) {
+        ReminderNotificationMode.alarmAndNotification => 'Alarm + Notification',
+        ReminderNotificationMode.notificationOnly => 'Notification only',
+      };
 
   static const _snoozeOptions = <int>[5, 10, 15, 30, 60];
 
@@ -539,7 +540,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     CalendarViewMode.month => 'Month',
     CalendarViewMode.week => 'Week',
     CalendarViewMode.day => 'Day',
-    CalendarViewMode.list => 'List',
+    CalendarViewMode.schedule => 'Schedule',
   };
 }
 
@@ -614,7 +615,11 @@ class _SettingsTile extends StatelessWidget {
       subtitle: Text(subtitle),
       trailing:
           trailing ??
-          Icon(Icons.chevron_right, color: colorScheme.onSurfaceVariant, size: 22),
+          Icon(
+            Icons.chevron_right,
+            color: colorScheme.onSurfaceVariant,
+            size: 22,
+          ),
       onTap: onTap,
     );
   }
@@ -950,18 +955,17 @@ class _AccentColorPickerDialogState extends State<_AccentColorPickerDialog> {
                                       color: _color,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.surface,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .surface,
                                         width: 3,
                                       ),
                                       boxShadow: [
                                         BoxShadow(
-                                          color: Theme.of(
-                                            context,
-                                          ).colorScheme.shadow.withValues(
-                                            alpha: 0.45,
-                                          ),
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .shadow
+                                              .withValues(alpha: 0.45),
                                           blurRadius: 3,
                                         ),
                                       ],

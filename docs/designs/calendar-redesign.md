@@ -383,6 +383,19 @@ The existing `timezone` and `shared_preferences` dependencies may be reused; no 
 5. Add model, recurrence, overlap, timezone, malformed-storage, gesture, responsive, light/dark tests.
 6. Run analysis and targeted Calendar tests, then perform a device or emulator pass.
 
+## Implementation Status
+
+Updated 2026-11-27.
+
+- [x] T1 — Reminder model timing fields implemented with backward-compatible JSON defaults.
+- [x] T2 — Shared `CalendarEngine` implemented for all-day spans, timed overlap lanes, explicit timezone conversion, and current-time minutes.
+- [~] T3 — Schedule replaces List with a scrollable date rail and 24-hour event cards. Daily recurrence is included. Day, 3 Day, and Week now consume the shared engine for all-day/duration/overlap layout inputs. Month and Year retain the existing shared calendar engine/cache and navigation behavior.
+- [ ] T4 — Malformed-storage recovery remains the existing P2 TODO. Calendar does not mutate a corrupted raw payload.
+- [~] T5 — Focused model, editor, engine, and Calendar widget tests pass. Device/emulator visual and touch verification remains pending.
+
+The legacy `list` preference value is migrated to `schedule` and no fixed 55-percent month grid is retained.
+`timeZoneId` remains nullable. Legacy reminders do not receive an automatic device-local timezone fallback. Explicit timezone conversion is only attempted for a non-null timezone ID.
+
 ## What I noticed about how you think
 
 - You specified the outcome as closely matching six supplied screens while also saying the existing app behavior and data must remain intact.
@@ -490,11 +503,11 @@ No N+1 query, network, or blocking database path is introduced. Unknown scale is
 
 ### Implementation Tasks
 
-- [ ] **T1 (P1, human: ~3-4h / CC: ~2-3h)** — Reminder model — add all-day, duration, exclusive all-day end, and timezone fields with backward-compatible JSON defaults.
-- [ ] **T2 (P1, human: ~4-6h / CC: ~2-3h)** — Calendar engine — extract bounded occurrence projection, all-day spans, timed lanes, timezone conversion, and current-time layout.
-- [ ] **T3 (P1, human: ~1-2d / CC: ~4-6h)** — Six render modes — implement Schedule replacement and align Day, 3 Day, Week, Month, Compact Month, and existing Year behavior.
+- [x] **T1 (P1, human: ~3-4h / CC: ~2-3h)** — Reminder model — add all-day, duration, exclusive all-day end, and timezone fields with backward-compatible JSON defaults.
+- [x] **T2 (P1, human: ~4-6h / CC: ~2-3h)** — Calendar engine — extract bounded occurrence projection, all-day spans, timed lanes, timezone conversion, and current-time layout.
+- [~] **T3 (P1, human: ~1-2d / CC: ~4-6h)** — Six render modes — implement Schedule replacement and align Day, 3 Day, Week, Month, Compact Month, and existing Year behavior.
 - [ ] **T4 (P2, human: ~2-3h / CC: ~1h)** — Storage recovery contract — distinguish malformed JSON from legitimate no-reminders state without overwriting raw bytes.
-- [ ] **T5 (P1, human: ~1d / CC: ~3-4h)** — Regression tests — cover migration, DST, overlap, Schedule, timeline, gestures, text scale, and refresh.
+- [~] **T5 (P1, human: ~1d / CC: ~3-4h)** — Regression tests — cover migration, DST, overlap, Schedule, timeline, gestures, text scale, and refresh.
 
 ### Worktree parallelization strategy
 

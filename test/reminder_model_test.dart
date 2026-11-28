@@ -21,6 +21,10 @@ void main() {
       snoozeDurationMinutes: 15,
       snoozedUntil: DateTime(2026, 10, 3, 9, 45),
       createdAt: DateTime(2026, 9, 1, 12),
+      isAllDay: true,
+      durationMinutes: 90,
+      allDayEndDate: DateTime(2026, 10, 5),
+      timeZoneId: 'Asia/Kolkata',
     );
 
     final decoded = Reminder.fromJson(reminder.toJson());
@@ -62,6 +66,10 @@ void main() {
     expect(reminder.snoozeDurationMinutes, 15);
     expect(reminder.snoozedUntil, isNull);
     expect(reminder.createdAt, DateTime(1970));
+    expect(reminder.isAllDay, isFalse);
+    expect(reminder.durationMinutes, 60);
+    expect(reminder.allDayEndDate, isNull);
+    expect(reminder.timeZoneId, isNull);
   });
 
   test('supports legacy recurrence type data', () {
@@ -100,5 +108,23 @@ void main() {
     expect(decoded.recurrenceRule.interval, 2);
     expect(decoded.recurrenceRule.weekdays, [1, 3, 5]);
     expect(decoded.recurrenceRule.endDate, DateTime(2026, 12, 31));
+  });
+
+  test('uses legacy-safe timing defaults for missing or malformed fields', () {
+    final reminder = Reminder.fromJson({
+      'id': 'timing-id',
+      'title': 'Timing reminder',
+      'dateTime': '2026-09-28T09:00:00.000',
+      'createdAt': '2026-09-20T09:00:00.000',
+      'isAllDay': 'yes',
+      'durationMinutes': 0,
+      'allDayEndDate': 'bad-date',
+      'timeZoneId': '  ',
+    });
+
+    expect(reminder.isAllDay, isFalse);
+    expect(reminder.durationMinutes, 60);
+    expect(reminder.allDayEndDate, isNull);
+    expect(reminder.timeZoneId, isNull);
   });
 }

@@ -4,7 +4,7 @@ import '../models/calendar_view_mode.dart';
 
 extension CalendarViewModePresentation on CalendarViewMode {
   String get label => switch (this) {
-    CalendarViewMode.list => 'List',
+    CalendarViewMode.schedule => 'Schedule',
     CalendarViewMode.year => 'Year',
     CalendarViewMode.month => 'Month',
     CalendarViewMode.week => 'Week',
@@ -37,7 +37,7 @@ class CalendarViewIcon extends StatelessWidget {
     }
 
     final icon = switch (mode) {
-      CalendarViewMode.list => Icons.view_list_outlined,
+      CalendarViewMode.schedule => Icons.view_agenda_outlined,
       CalendarViewMode.year => Icons.calendar_view_month_outlined,
       CalendarViewMode.month => Icons.calendar_month_outlined,
       CalendarViewMode.week => Icons.view_week_outlined,

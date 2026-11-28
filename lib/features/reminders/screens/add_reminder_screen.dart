@@ -75,6 +75,9 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
   int _repeatInterval = 1;
   DateTime? _repeatEndDate;
   Set<int> _repeatWeekdays = {DateTime.monday};
+  bool _isAllDay = false;
+  int _durationMinutes = 60;
+  DateTime? _allDayEndDate;
 
   @override
   void initState() {
@@ -95,6 +98,9 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
         ReminderNotificationMode.alarmAndNotification;
     _vibrate = reminder?.vibrate ?? true;
     _snoozeDurationMinutes = reminder?.snoozeDurationMinutes ?? 15;
+    _isAllDay = reminder?.isAllDay ?? false;
+    _durationMinutes = reminder?.durationMinutes ?? 60;
+    _allDayEndDate = reminder?.allDayEndDate;
     _loadAvailableAlarmSounds();
     if (reminder != null) {
       _defaultsReady = true;
@@ -230,6 +236,24 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
     field.didChange(time);
   }
 
+  Future<void> _selectAllDayEndDate() async {
+    final startDate = _selectedDate ?? DateUtils.dateOnly(DateTime.now());
+    final initialDate = _allDayEndDate?.isBefore(startDate) == true
+        ? startDate
+        : _allDayEndDate ?? startDate;
+    final date = await _showOptionOverlay(
+      () => showDatePicker(
+        context: context,
+        initialDate: initialDate,
+        firstDate: startDate,
+        lastDate: DateTime(2100),
+      ),
+    );
+    if (date != null) {
+      setState(() => _allDayEndDate = DateUtils.dateOnly(date));
+    }
+  }
+
   Future<void> _saveReminder() async {
     if (_repeatPreset == 'custom') {
       _commitRepeatInterval();
@@ -247,7 +271,9 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
       return;
     }
     final date = _selectedDate;
-    final time = _selectedTime;
+    final time = _isAllDay
+        ? const TimeOfDay(hour: 0, minute: 0)
+        : _selectedTime;
     if (date == null || time == null) {
       return;
     }
@@ -275,6 +301,10 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
       vibrate: _vibrate,
       snoozeDurationMinutes: _snoozeDurationMinutes,
       createdAt: existing?.createdAt ?? DateTime.now(),
+      isAllDay: _isAllDay,
+      durationMinutes: _durationMinutes,
+      allDayEndDate: _isAllDay ? _allDayEndDate : null,
+      timeZoneId: existing?.timeZoneId,
     );
 
     setState(() {
@@ -836,23 +866,135 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
                         ),
                       ),
                       _rowDivider(context),
-                      FormField<TimeOfDay>(
-                        initialValue: _selectedTime,
-                        validator: (value) =>
-                            value == null ? 'Choose a time.' : null,
-                        builder: (field) => Column(
-                          children: [
-                            _scheduleRow(
-                              key: const ValueKey('time-field'),
-                              icon: Icons.access_time_rounded,
-                              label: 'Time',
-                              value: _formatTime(context, field.value),
-                              onTap: () => _selectTime(field),
+                      Material(
+                        key: const ValueKey('all-day-option'),
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            setState(() {
+                              _isAllDay = !_isAllDay;
+                              if (!_isAllDay) {
+                                _allDayEndDate = null;
+                              }
+                            });
+                          },
+                          child: SizedBox(
+                            height: 68,
+                            child: Row(
+                              children: [
+                                _rowIcon(context, Icons.wb_sunny_outlined),
+                                const SizedBox(width: 14),
+                                const Expanded(
+                                  child: Text(
+                                    'All-day',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                Switch.adaptive(
+                                  value: _isAllDay,
+                                  onChanged: (value) {
+                                    setState(() {
+                                      _isAllDay = value;
+                                      if (!value) {
+                                        _allDayEndDate = null;
+                                      }
+                                    });
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                             ),
-                            _fieldError(field.errorText),
-                          ],
+                          ),
                         ),
                       ),
+                      _rowDivider(context),
+                      if (_isAllDay)
+                        _scheduleRow(
+                          key: const ValueKey('all-day-end-date-field'),
+                          icon: Icons.event_repeat_outlined,
+                          label: 'End date',
+                          value: _allDayEndDate == null
+                              ? 'Not set'
+                              : _formatDate(context, _allDayEndDate),
+                          onTap: _selectAllDayEndDate,
+                        )
+                      else ...[
+                        FormField<TimeOfDay>(
+                          initialValue: _selectedTime,
+                          validator: (value) =>
+                              value == null ? 'Choose a time.' : null,
+                          builder: (field) => Column(
+                            children: [
+                              _scheduleRow(
+                                key: const ValueKey('time-field'),
+                                icon: Icons.access_time_rounded,
+                                label: 'Time',
+                                value: _formatTime(context, field.value),
+                                onTap: () => _selectTime(field),
+                              ),
+                              _fieldError(field.errorText),
+                            ],
+                          ),
+                        ),
+                        _rowDivider(context),
+                        DropdownButtonHideUnderline(
+                          child: DropdownButtonFormField<int>(
+                            key: const ValueKey('duration-field'),
+                            initialValue: _durationMinutes,
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              prefixIcon: Icon(Icons.timelapse_outlined),
+                              labelText: 'Duration',
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 15,
+                                child: Text('15 min'),
+                              ),
+                              DropdownMenuItem(
+                                value: 30,
+                                child: Text('30 min'),
+                              ),
+                              DropdownMenuItem(
+                                value: 45,
+                                child: Text('45 min'),
+                              ),
+                              DropdownMenuItem(
+                                value: 60,
+                                child: Text('1 hour'),
+                              ),
+                              DropdownMenuItem(
+                                value: 90,
+                                child: Text('1 hr 30 min'),
+                              ),
+                              DropdownMenuItem(
+                                value: 120,
+                                child: Text('2 hours'),
+                              ),
+                              DropdownMenuItem(
+                                value: 180,
+                                child: Text('3 hours'),
+                              ),
+                              DropdownMenuItem(
+                                value: 1440,
+                                child: Text('24 hours'),
+                              ),
+                            ],
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() => _durationMinutes = value);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -960,7 +1102,9 @@ class _AddReminderScreenState extends State<AddReminderScreen> {
                       onTapOutside: (_) => FocusScope.of(context).unfocus(),
                       decoration: InputDecoration(
                         hintText: 'Add details...',
-                        hintStyle: TextStyle(color: colorScheme.onSurfaceVariant),
+                        hintStyle: TextStyle(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,

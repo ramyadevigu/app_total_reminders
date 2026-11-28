@@ -118,6 +118,10 @@ Reminders are the core data item. Each reminder is a title, a date and time, and
 | Snooze duration | Minutes to delay when snoozed | 15 minutes |
 | Sound | Ringtone or notification sound | Default |
 | Vibration | Vibrate when the reminder fires | on |
+| All-day | Renders the reminder outside timed slots | off |
+| Duration | Timed reminder duration in minutes | 60 minutes |
+| All-day end date | Exclusive end date for a multi-day all-day reminder | unset |
+| Timezone | Explicit timezone identifier when present | unset |
 
 ### Alert modes
 
@@ -244,7 +248,7 @@ The Calendar shows reminders and events on a timeline.
 
 The calendar view mode is one of:
 
-- **List**: chronological list of items.
+- **Schedule**: chronological date-grouped agenda with no fixed month-grid split. Legacy "List" preferences migrate to Schedule.
 - **Year**: twelve months at a glance.
 - **Month**: month grid with item markers.
 - **Week**: seven-day timeline.

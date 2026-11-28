@@ -64,7 +64,7 @@ class ReminderPreferencesStore {
       'year' => CalendarViewMode.year,
       'week' => CalendarViewMode.week,
       'day' => CalendarViewMode.day,
-      'list' => CalendarViewMode.list,
+      'list' || 'schedule' => CalendarViewMode.schedule,
       _ => CalendarViewMode.month,
     };
 

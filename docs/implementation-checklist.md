@@ -8,6 +8,7 @@ Legend: `[ ]` pending · `[~]` in progress · `[x]` implemented and verified · 
 
 - [x] T-41 Run `flutter analyze` and `flutter test`; record baseline (baseline: 193 tests passing, 0 analyzer issues)
 - [ ] T-40 Line-by-line review of Calendar, Notes editor, Add Reminder
+- [~] Calendar redesign implementation — Schedule replaces List; timing model and shared engine slices implemented; six-view alignment and documentation continue.
 
 ## Phase 1 — Reliability (Critical)
 
@@ -56,11 +57,15 @@ Legend: `[ ]` pending · `[~]` in progress · `[x]` implemented and verified · 
 
 ## Final Quality Checklist (report section 10)
 
-- [ ] `flutter analyze` clean
-- [ ] `flutter test` passing, with new tests for timer restore, snooze default, stopwatch lap behavior
+- [x] `flutter analyze` clean
+- [x] `flutter test` passing, with new tests for timer restore, snooze default, stopwatch lap behavior
 - [ ] Existing reminder, recurrence, and notification behavior verified unchanged
 
 ## Notes, Deviations, and Blockers
+
+- **Calendar redesign (2026-11-27):** Schedule replaces the former fixed-grid List behavior. It is a scrollable date-rail agenda and includes daily recurrence. Legacy `list` preferences load as `schedule`.
+- **Calendar timing model:** `isAllDay`, `durationMinutes`, `allDayEndDate`, and `timeZoneId` now have backward-compatible JSON defaults. The add/edit form supports all-day, duration, and exclusive all-day end date. `timeZoneId` remains nullable with no automatic fallback for legacy records.
+- **Calendar engine:** `calendar_engine.dart` provides pure all-day spans, timed overlap lanes, explicit timezone conversion, and current-time placement helpers. The full suite remains unchanged.
 
 - **Deviation (T-04):** Notification-only reminders keep `soundUri: null`, so they never use the alarm tone. This is intentional and covered by an existing test. No code change was made. Custom tones apply to alarm-mode reminders. Needs device check.
 - **Deviation (T-03):** The Settings snooze options (5, 10, 15, 30, 60 minutes) were chosen by me, not taken from the report.
@@ -74,5 +79,5 @@ Legend: `[ ]` pending · `[~]` in progress · `[x]` implemented and verified · 
 - **Deviation (T-05):** The save-failure SnackBar has no test. Triggering a SharedPreferences write failure needs a mock or fake platform store, and no such dev dependency exists. I did not add one.
 - **Deviation (T-30):** The drawer "Search notes" entry now focuses the inline Notes search instead of opening a dialog. No dedicated test covers the drawer path.
 - **Deviation (T-15):** The Notes editor's More menu still shows "Help and feedback are not available here yet." (`rich_note_editor_screen.dart`). It is outside the report's scope, so I left it.
-- **Build status (latest):** `flutter analyze` reports no issues. `flutter test` passes all 216 tests. Release APK builds successfully.
+- **Build status (latest):** `flutter analyze` reports no issues. `flutter test` passes all 244 tests. Calendar redesign focused and full-suite verification completed; release APK/device verification remains separate.
 - Nothing is committed. Pre-existing uncommitted changes were left in place.

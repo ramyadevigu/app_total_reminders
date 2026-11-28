@@ -1,1 +1,1 @@
-enum CalendarViewMode { list, year, month, week, threeDay, day }
+enum CalendarViewMode { schedule, year, month, week, threeDay, day }
