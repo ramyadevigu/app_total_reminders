@@ -51,7 +51,6 @@ dependencies:
   audioplayers: ^6.8.1
   image_picker: ^1.2.4
   record: ^7.2.0
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -79,6 +78,8 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/sounds/ding.mp3
+    - assets/images/Light Background.png
+    - assets/images/Dark Background.png
   #   - images/a_dot_burr.jpeg
   #   - images/a_dot_ham.jpeg
 
