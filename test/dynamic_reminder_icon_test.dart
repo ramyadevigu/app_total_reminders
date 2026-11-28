@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:app_smarana/widgets/dynamic_reminder_icon.dart';
 import 'package:flutter/material.dart';
@@ -75,6 +76,60 @@ void main() {
     );
   });
 
+  test('formats single-digit, double-digit, month-end and leap dates', () {
+    final cases = <(DateTime, String, String, String)>[
+      (DateTime(2026, 1, 1), '01', 'JAN', 'January'),
+      (DateTime(2026, 1, 9), '09', 'JAN', 'January'),
+      (DateTime(2026, 1, 10), '10', 'JAN', 'January'),
+      (DateTime(2026, 11, 28), '28', 'NOV', 'November'),
+      (DateTime(2026, 12, 31), '31', 'DEC', 'December'),
+      (DateTime(2026, 2, 28), '28', 'FEB', 'February'),
+      (DateTime(2024, 2, 29), '29', 'FEB', 'February'),
+    ];
+
+    for (final (date, day, monthAbbreviation, monthName) in cases) {
+      final parts = DynamicReminderIconDateParts.from(date);
+      expect(parts.dayText, day);
+      expect(parts.monthAbbreviation, monthAbbreviation);
+      expect(parts.monthName, monthName);
+    }
+  });
+
+  test('PNG assets have transparency and the approved dimensions', () async {
+    for (final path in const [
+      'assets/images/Light Background.png',
+      'assets/images/Dark Background.png',
+    ]) {
+      final bytes = await File(path).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final image = await codec.getNextFrame();
+
+      expect(image.image.width, dynamicReminderIconSourceWidth.round());
+      expect(image.image.height, dynamicReminderIconSourceHeight.round());
+
+      final byteData = await image.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      expect(byteData, isNotNull);
+
+      var hasTransparentPixel = false;
+      for (var pixel = 3; pixel < byteData!.lengthInBytes; pixel += 4) {
+        if (byteData.getUint8(pixel) < 255) {
+          hasTransparentPixel = true;
+          break;
+        }
+      }
+      expect(
+        hasTransparentPixel,
+        isTrue,
+        reason: '$path should stay transparent',
+      );
+
+      image.image.dispose();
+      codec.dispose();
+    }
+  });
+
   test('approved PNG assets match the asset bundle bytes', () async {
     final lightFile = File('assets/images/Light Background.png')
         .readAsBytesSync();
@@ -147,6 +202,44 @@ void main() {
     expect(find.bySemanticsLabel('Calendar, 29 November'), findsOneWidget);
   });
 
+  testWidgets('updates across month and year transitions', (tester) async {
+    var now = DateTime(2026, 12, 31, 23, 59, 58);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.light),
+        home: Scaffold(body: DynamicReminderIcon(clock: () => now)),
+      ),
+    );
+    expect(find.bySemanticsLabel('Calendar, 31 December'), findsOneWidget);
+
+    now = DateTime(2027, 1, 1, 0, 0, 0);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(find.bySemanticsLabel('Calendar, 1 January'), findsOneWidget);
+  });
+
+  testWidgets('month transition updates from January 31 to February 1', (
+    tester,
+  ) async {
+    var now = DateTime(2026, 1, 31, 23, 59, 58);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.light),
+        home: Scaffold(body: DynamicReminderIcon(clock: () => now)),
+      ),
+    );
+    expect(find.bySemanticsLabel('Calendar, 31 January'), findsOneWidget);
+
+    now = DateTime(2026, 2, 1, 0, 0, 0);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(find.bySemanticsLabel('Calendar, 1 February'), findsOneWidget);
+  });
+
   testWidgets('refreshes on app resume', (tester) async {
     var now = DateTime(2026, 12, 31, 22);
 
@@ -194,6 +287,52 @@ void main() {
         0.001,
       ),
     );
+  });
+
+  testWidgets('preserves responsive sizing without overflow or clipping', (
+    tester,
+  ) async {
+    for (final size in const [128.0, 256.0, 539.0]) {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Material(
+            child: SizedBox(
+              width: 600,
+              height: 600,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: DynamicReminderIcon(
+                  size: size,
+                  clock: () => DateTime(2026, 1, 10),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final icon = tester.widget<SizedBox>(
+        find
+            .descendant(
+              of: find.bySemanticsLabel('Calendar, 10 January'),
+              matching: find.byType(SizedBox),
+            )
+            .first,
+      );
+      expect(icon.width, size);
+      expect(
+        icon.height,
+        closeTo(
+          size *
+              dynamicReminderIconSourceHeight /
+              dynamicReminderIconSourceWidth,
+          0.001,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('updates platform brightness PNG selection', (tester) async {
