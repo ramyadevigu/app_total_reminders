@@ -386,7 +386,33 @@ void main() {
     final title = tester.widget<Text>(find.text('Tomorrow reminder'));
     expect(title.maxLines, 3);
     expect(title.overflow, TextOverflow.ellipsis);
-    expect(find.text('10:00'), findsOneWidget);
+    expect(find.text('10:00'), findsWidgets);
+  });
+
+  testWidgets('reduced motion disables Calendar view transitions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: MaterialApp(
+          home: CalendarScreen(
+            storage: storage,
+            clock: () => now,
+            viewMode: CalendarViewMode.month,
+          ),
+        ),
+      ),
+    );
+    await _pumpFrames(tester);
+
+    await tester.tap(find.byKey(const ValueKey('calendar-view-selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Week'));
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('calendar-view-week')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('3 Day header and navigation move by one selected day', (
@@ -627,6 +653,79 @@ void main() {
     expect(title.overflow, TextOverflow.ellipsis);
   });
 
+  testWidgets('timelines show all-day and overlapping timed events', (
+    tester,
+  ) async {
+    final timelineStorage = _TestReminderStorage([
+      _reminder(
+        id: 'all-day',
+        title: 'Project kickoff',
+        dateTime: DateTime(2026, 9, 29),
+        isAllDay: true,
+        allDayEndDate: DateTime(2026, 9, 30),
+      ),
+      _reminder(
+        id: 'overlap-a',
+        title: 'Overlap A',
+        dateTime: DateTime(2026, 9, 29, 10),
+        durationMinutes: 90,
+      ),
+      _reminder(
+        id: 'overlap-b',
+        title: 'Overlap B',
+        dateTime: DateTime(2026, 9, 29, 10, 30),
+        durationMinutes: 60,
+      ),
+    ]);
+
+    await _pumpCalendar(
+      tester,
+      () => now,
+      timelineStorage,
+      viewMode: CalendarViewMode.week,
+    );
+
+    expect(
+      find.byKey(const ValueKey('calendar-timeline-all-day-band')),
+      findsOneWidget,
+    );
+    expect(find.text('Project kickoff'), findsWidgets);
+    expect(find.text('Overlap A'), findsOneWidget);
+    expect(find.text('Overlap B'), findsOneWidget);
+    final overlapA = find.byKey(
+      const ValueKey('calendar-week-event-overlap-a-2026-9-29'),
+    );
+    final overlapB = find.byKey(
+      const ValueKey('calendar-week-event-overlap-b-2026-9-29'),
+    );
+    expect(overlapA, findsOneWidget);
+    expect(overlapB, findsOneWidget);
+
+    final overlapAPositioned = tester.widget<Positioned>(overlapA);
+    final overlapBPositioned = tester.widget<Positioned>(overlapB);
+    expect(overlapAPositioned.top, 10 * 52);
+    expect(overlapAPositioned.height, 90 / 60 * 52);
+    expect(overlapBPositioned.top, 10.5 * 52);
+    expect(overlapBPositioned.height, 60 / 60 * 52);
+  });
+
+  testWidgets('timeline shows the current-time indicator at the local minute', (
+    tester,
+  ) async {
+    await _pumpCalendar(
+      tester,
+      () => DateTime(2026, 9, 29, 10, 30),
+      storage,
+      viewMode: CalendarViewMode.week,
+    );
+
+    final marker = find.byKey(const ValueKey('calendar-timeline-current-time'));
+    expect(marker, findsOneWidget);
+
+    final positioned = tester.widget<Positioned>(marker);
+    expect(positioned.top, 10.5 * 52);
+  });
+
   testWidgets('week view shows each date and its own stacked events', (
     tester,
   ) async {
@@ -700,7 +799,28 @@ void main() {
     );
     expect(title.maxLines, 2);
     expect(title.overflow, TextOverflow.ellipsis);
-    expect(find.text('10:00'), findsOneWidget);
+    expect(find.text('10:00'), findsWidgets);
+  });
+
+  testWidgets('3 Day swipe follows the drag and settles at the next range', (
+    tester,
+  ) async {
+    await _pumpCalendar(
+      tester,
+      () => now,
+      storage,
+      viewMode: CalendarViewMode.threeDay,
+    );
+
+    final region = find.byKey(
+      const ValueKey('calendar-three-day-swipe-region'),
+    );
+    await tester.drag(region, const Offset(-160, 0));
+    await tester.pump(const Duration(milliseconds: 190));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sep 29-Oct 1, 2026'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('week navigation and swipes preserve selected weekday', (
@@ -1484,6 +1604,17 @@ void main() {
     await tester.pumpAndSettle();
     final createdTitle = find.text('Created from calendar');
     expect(createdTitle, findsOneWidget);
+    await tester.scrollUntilVisible(
+      createdTitle,
+      250,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('calendar-day-event-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(createdTitle);
     await _pumpFrames(tester);
     await tester.enterText(
@@ -1552,6 +1683,9 @@ Reminder _reminder({
   int? dayOfWeek,
   List<int> weekdays = const [],
   int interval = 1,
+  bool isAllDay = false,
+  int durationMinutes = 60,
+  DateTime? allDayEndDate,
 }) {
   return Reminder(
     id: id,
@@ -1564,6 +1698,9 @@ Reminder _reminder({
       interval: interval,
     ),
     createdAt: DateTime(2026),
+    isAllDay: isAllDay,
+    durationMinutes: durationMinutes,
+    allDayEndDate: allDayEndDate,
   );
 }
 

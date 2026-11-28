@@ -8,7 +8,8 @@ Legend: `[ ]` pending · `[~]` in progress · `[x]` implemented and verified · 
 
 - [x] T-41 Run `flutter analyze` and `flutter test`; record baseline (baseline: 193 tests passing, 0 analyzer issues)
 - [ ] T-40 Line-by-line review of Calendar, Notes editor, Add Reminder
-- [~] Calendar redesign implementation — Schedule replaces List; timing model and shared engine slices implemented; six-view alignment and documentation continue.
+- [x] Calendar redesign implementation — T1-T3 complete: Schedule replaces List, timing model and shared engine are implemented, and Day/3 Day/Week use the shared timeline grid.
+- [x] Calendar transition validation — directional view/period transitions, spring settling, FAB press feedback, and reduced-motion behavior pass focused/widget and live A001 checks.
 
 ## Phase 1 — Reliability (Critical)
 

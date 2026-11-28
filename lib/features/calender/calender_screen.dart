@@ -4,11 +4,11 @@ import 'package:flutter/physics.dart';
 
 import 'models/calendar_view_mode.dart';
 import 'widgets/calendar_view_selector.dart';
+import 'widgets/calendar_timeline_grid.dart';
 import '../reminders/models/reminder.dart';
 import '../reminders/screens/add_reminder_screen.dart';
 import '../reminders/services/reminder_storage.dart';
 import 'services/calendar_service.dart';
-import 'services/calendar_engine.dart';
 import 'theme/calendar_colors.dart';
 import '../../theme/app_design_tokens.dart';
 import '../../theme/premium_surface.dart';
@@ -81,10 +81,9 @@ class CalendarScreen extends StatefulWidget {
 }
 
 class _CalendarScreenState extends State<CalendarScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final ReminderStorage _storage;
   final CalendarService _calendarService = CalendarService();
-  final CalendarEngine _calendarEngine = const CalendarEngine();
 
   late DateTime _selectedDate;
   late DateTime _displayedMonth;
@@ -98,6 +97,10 @@ class _CalendarScreenState extends State<CalendarScreen>
   Map<DateTime, List<CalendarOccurrence>>? _visibleCacheOccurrences;
   List<CalendarOccurrence> _upcomingOccurrences = [];
   int _monthTransitionDirection = 1;
+  final ValueNotifier<Offset> _periodDragNotifier = ValueNotifier(Offset.zero);
+  Offset _periodDragOffset = Offset.zero;
+  late final AnimationController _periodSettleController;
+  Animation<Offset>? _periodSettleAnimation;
   static final SpringDescription _monthSettleSpring =
       SpringDescription.withDampingRatio(mass: 1, stiffness: 500, ratio: 1);
   late final AnimationController _monthSettleController;
@@ -129,6 +132,8 @@ class _CalendarScreenState extends State<CalendarScreen>
     _selectedDate = today;
     _displayedMonth = DateTime(today.year, today.month);
     _monthSettleController = AnimationController.unbounded(vsync: this);
+    _periodSettleController = AnimationController.unbounded(vsync: this);
+    _periodSettleController.addListener(_syncPeriodSettle);
     _refreshRevision = widget.refreshRevision;
     _refreshRevisionListener = () {
       if (mounted) {
@@ -144,6 +149,9 @@ class _CalendarScreenState extends State<CalendarScreen>
     _refreshRevision?.removeListener(_refreshRevisionListener!);
     _monthSettleController.dispose();
     _monthDragNotifier.dispose();
+    _periodSettleController.removeListener(_syncPeriodSettle);
+    _periodSettleController.dispose();
+    _periodDragNotifier.dispose();
     super.dispose();
   }
 
@@ -199,6 +207,18 @@ class _CalendarScreenState extends State<CalendarScreen>
     if (_activeViewMode == mode) {
       return;
     }
+    const modeOrder = [
+      CalendarViewMode.schedule,
+      CalendarViewMode.year,
+      CalendarViewMode.month,
+      CalendarViewMode.week,
+      CalendarViewMode.threeDay,
+      CalendarViewMode.day,
+    ];
+    final oldIndex = modeOrder.indexOf(_activeViewMode);
+    final newIndex = modeOrder.indexOf(mode);
+    _monthTransitionDirection =
+        oldIndex >= 0 && newIndex >= 0 && newIndex > oldIndex ? 1 : -1;
     setState(() {
       _activeViewMode = mode;
       _isMonthPickerOpen = false;
@@ -480,11 +500,51 @@ class _CalendarScreenState extends State<CalendarScreen>
   void _changeWeek(int offset) {
     final selectedDate = _selectedDate.add(Duration(days: offset * 7));
     setState(() {
+      _monthTransitionDirection = offset.sign;
       _selectedDate = selectedDate;
       _displayedMonth = DateTime(selectedDate.year, selectedDate.month);
       _today = _dateOnly(widget.clock());
       _refreshVisibleOccurrences();
     });
+  }
+
+  void _updatePeriodDrag(double dx) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
+    _periodSettleController.stop();
+    _periodSettleAnimation = null;
+    _periodDragOffset = Offset(dx.clamp(-96.0, 96.0), 0);
+    _periodDragNotifier.value = _periodDragOffset;
+  }
+
+  void _resetPeriodDrag() {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        _periodDragOffset == Offset.zero) {
+      _periodSettleAnimation = null;
+      _periodDragOffset = Offset.zero;
+      _periodDragNotifier.value = Offset.zero;
+      return;
+    }
+    final begin = _periodDragOffset;
+    _periodSettleController.stop();
+    _periodSettleController.value = 0;
+    _periodSettleAnimation = Tween<Offset>(
+      begin: begin,
+      end: Offset.zero,
+    ).animate(_periodSettleController);
+    _periodSettleController.animateWith(
+      SpringSimulation(_monthSettleSpring, 0, 1, 0),
+    );
+  }
+
+  void _syncPeriodSettle() {
+    if (!mounted) {
+      return;
+    }
+    final offset = _periodSettleAnimation?.value ?? _periodDragNotifier.value;
+    _periodDragOffset = offset;
+    _periodDragNotifier.value = offset;
   }
 
   void _setYear(int year) {
@@ -671,13 +731,7 @@ class _CalendarScreenState extends State<CalendarScreen>
             )
           : null,
       body: SafeArea(child: _buildBody(context)),
-      floatingActionButton: FloatingActionButton(
-        heroTag: 'calendar-add-reminder',
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        onPressed: _openAddReminder,
-        tooltip: 'Add reminder for selected date',
-        child: const Icon(Icons.add_rounded, size: 30),
-      ),
+      floatingActionButton: _CalendarFab(onPressed: _openAddReminder),
     );
   }
 
@@ -716,35 +770,44 @@ class _CalendarScreenState extends State<CalendarScreen>
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildCalendarHeader(context),
-          const SizedBox(height: 8),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: AppMotion.resolve(context, AppMotion.component),
-              switchInCurve: AppMotion.standard,
-              switchOutCurve: AppMotion.standard,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0.08, 0),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
+    final theme = Theme.of(context);
+    final workspaceColor = theme.brightness == Brightness.dark
+        ? theme.colorScheme.surfaceContainerLowest
+        : theme.colorScheme.surface;
+    return ColoredBox(
+      color: workspaceColor,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildCalendarHeader(context),
+            const SizedBox(height: 8),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: AppMotion.resolve(context, AppMotion.component),
+                switchInCurve: AppMotion.standard,
+                switchOutCurve: AppMotion.standard,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: MediaQuery.disableAnimationsOf(context)
+                          ? Offset.zero
+                          : Offset(_monthTransitionDirection * 0.08, 0),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: _buildViewContent(
+                  context,
+                  key: ValueKey('calendar-view-${_activeViewMode.name}'),
                 ),
               ),
-              child: _buildViewContent(
-                context,
-                key: ValueKey('calendar-view-${_activeViewMode.name}'),
-              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1532,7 +1595,10 @@ class _CalendarScreenState extends State<CalendarScreen>
     return GestureDetector(
       key: const ValueKey('calendar-three-day-swipe-region'),
       onHorizontalDragStart: (_) => _weekSwipeDelta = 0,
-      onHorizontalDragUpdate: (details) => _weekSwipeDelta += details.delta.dx,
+      onHorizontalDragUpdate: (details) {
+        _weekSwipeDelta += details.delta.dx;
+        _updatePeriodDrag(_weekSwipeDelta);
+      },
       onHorizontalDragEnd: (details) {
         final delta = _weekSwipeDelta;
         final velocity = details.primaryVelocity ?? 0;
@@ -1540,6 +1606,7 @@ class _CalendarScreenState extends State<CalendarScreen>
         if (delta.abs() >= 48 || velocity.abs() >= 700) {
           _changeDay((delta != 0 ? delta : velocity) < 0 ? 1 : -1);
         }
+        _resetPeriodDrag();
       },
       child: Column(
         key: key,
@@ -1550,7 +1617,25 @@ class _CalendarScreenState extends State<CalendarScreen>
               duration: AppMotion.resolve(context, AppMotion.screen),
               switchInCurve: AppMotion.enter,
               switchOutCurve: AppMotion.enter,
-              child: _buildMultiDayReminderList(context, mode, dates),
+              transitionBuilder: (child, animation) {
+                final direction = _monthTransitionDirection;
+                final position = Tween<Offset>(
+                  begin: Offset(direction * 0.06, 0),
+                  end: Offset.zero,
+                ).animate(animation);
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(position: position, child: child),
+                );
+              },
+              child: AnimatedBuilder(
+                animation: _periodDragNotifier,
+                child: _buildMultiDayReminderList(context, mode, dates),
+                builder: (context, child) => Transform.translate(
+                  offset: _periodDragNotifier.value,
+                  child: child,
+                ),
+              ),
             ),
           ),
         ],
@@ -1563,64 +1648,12 @@ class _CalendarScreenState extends State<CalendarScreen>
     CalendarViewMode mode,
     List<DateTime> dates,
   ) {
-    final theme = Theme.of(context);
-    final localizations = MaterialLocalizations.of(context);
-    return ListView.builder(
+    return CalendarTimelineGrid(
       key: ValueKey('calendar-reminders-${mode.name}'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-      itemCount: dates.length,
-      itemBuilder: (context, index) {
-        final date = dates[index];
-        final occurrences = _occurrencesFor(date);
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  localizations.formatFullDate(date),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (occurrences.isEmpty)
-                Text(
-                  'No reminders',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                )
-              else ...[
-                for (final occurrence in occurrences.where(
-                  (item) => item.reminder.isAllDay,
-                ))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _buildEventRow(context, occurrence),
-                  ),
-                ..._calendarEngine
-                    .overlapLayout(occurrences)
-                    .segments
-                    .map(
-                      (segment) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _buildEventRow(
-                          context,
-                          segment.occurrence,
-                          durationMinutes: segment.durationMinutes,
-                          lane: segment.lane,
-                          laneCount: segment.laneCount,
-                        ),
-                      ),
-                    ),
-              ],
-            ],
-          ),
-        );
-      },
+      dates: dates,
+      occurrencesFor: _occurrencesFor,
+      onReminderTap: _openEditReminder,
+      clock: widget.clock,
     );
   }
 
@@ -1689,6 +1722,7 @@ class _CalendarScreenState extends State<CalendarScreen>
             onHorizontalDragStart: (_) => _weekSwipeDelta = 0,
             onHorizontalDragUpdate: (details) {
               _weekSwipeDelta += details.delta.dx;
+              _updatePeriodDrag(_weekSwipeDelta);
             },
             onHorizontalDragEnd: (details) {
               final delta = _weekSwipeDelta;
@@ -1697,44 +1731,49 @@ class _CalendarScreenState extends State<CalendarScreen>
               if (delta.abs() >= 48 || velocity.abs() >= 700) {
                 _changeWeek((delta != 0 ? delta : velocity) < 0 ? 1 : -1);
               }
+              _resetPeriodDrag();
             },
             child: AnimatedSwitcher(
               duration: AppMotion.resolve(context, AppMotion.screen),
-              child: Row(
-                key: ValueKey('calendar-week-columns-$weekStart'),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var index = 0; index < dates.length; index++)
-                    Expanded(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            right: BorderSide(
-                              color: colors.outlineVariant.withValues(
-                                alpha: 0.55,
-                              ),
-                            ),
-                          ),
+              switchInCurve: AppMotion.enter,
+              switchOutCurve: AppMotion.enter,
+              transitionBuilder: (child, animation) {
+                final direction = _monthTransitionDirection;
+                final position = Tween<Offset>(
+                  begin: Offset(direction * 0.06, 0),
+                  end: Offset.zero,
+                ).animate(animation);
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(position: position, child: child),
+                );
+              },
+              child: AnimatedBuilder(
+                animation: _periodDragNotifier,
+                child: KeyedSubtree(
+                  key: ValueKey('calendar-week-columns-$weekStart'),
+                  child: CalendarTimelineGrid(
+                    key: ValueKey('calendar-week-timeline-$weekStart'),
+                    dates: dates,
+                    occurrencesFor: _occurrencesFor,
+                    onReminderTap: _openEditReminder,
+                    clock: widget.clock,
+                    timeAxisWidth: 36,
+                    hourHeight: 52,
+                    columnKeys: [
+                      for (final date in dates)
+                        ValueKey(
+                          'calendar-week-events-'
+                          '${date.year}-${date.month}-${date.day}',
                         ),
-                        child: Column(
-                          children: [
-                            Expanded(
-                              child: _buildWeekEventsList(
-                                context,
-                                dates[index],
-                                key: ValueKey(
-                                  'calendar-week-events-'
-                                  '${dates[index].year}-'
-                                  '${dates[index].month}-'
-                                  '${dates[index].day}',
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+                    ],
+                    eventKeyPrefix: 'calendar-week-event',
+                  ),
+                ),
+                builder: (context, child) => Transform.translate(
+                  offset: _periodDragNotifier.value,
+                  child: child,
+                ),
               ),
             ),
           ),
@@ -1830,149 +1869,9 @@ class _CalendarScreenState extends State<CalendarScreen>
     );
   }
 
-  Widget _buildWeekEventsList(
-    BuildContext context,
-    DateTime date, {
-    required Key key,
-  }) {
-    final occurrences = _occurrencesFor(date);
-    final allDay = occurrences
-        .where((occurrence) => occurrence.reminder.isAllDay)
-        .toList();
-    final timedLayout = _calendarEngine.overlapLayout(occurrences);
-    final itemCount = allDay.length + timedLayout.segments.length;
-    return ListView.builder(
-      key: key,
-      padding: const EdgeInsets.fromLTRB(1, 4, 1, 32),
-      itemCount: itemCount,
-      itemBuilder: (context, index) {
-        if (index < allDay.length) {
-          return _buildWeekEvent(context, allDay[index]);
-        }
-        final segment = timedLayout.segments[index - allDay.length];
-        return _buildWeekEvent(
-          context,
-          segment.occurrence,
-          lane: segment.lane,
-          laneCount: segment.laneCount,
-        );
-      },
-    );
-  }
-
-  Widget _buildWeekEvent(
-    BuildContext context,
-    CalendarOccurrence occurrence, {
-    int lane = 0,
-    int laneCount = 1,
-  }) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final colors = CalendarColors.forReminder(occurrence.reminder.id);
-    final reminder = occurrence.reminder;
-    final isAllDay = reminder.isAllDay;
-    final time = isAllDay
-        ? 'All-day'
-        : MaterialLocalizations.of(context).formatTimeOfDay(
-            TimeOfDay.fromDateTime(occurrence.dateTime),
-            alwaysUse24HourFormat: true,
-          );
-    final isRecurring = reminder.recurrenceRule.type != RecurrenceType.none;
-    final isAlarm =
-        reminder.notificationMode ==
-        ReminderNotificationMode.alarmAndNotification;
-    final durationHeight = isAllDay
-        ? 56.0
-        : (reminder.durationMinutes / 60 * 48).clamp(48.0, 192.0).toDouble();
-    return Semantics(
-      key: ValueKey(
-        'calendar-week-event-${reminder.id}-${occurrence.dateTime}',
-      ),
-      button: true,
-      label: [
-        time,
-        reminder.title,
-        if (isRecurring) 'repeats',
-        if (isAlarm) 'alarm',
-      ].join(', '),
-      child: Tooltip(
-        message: '${reminder.title}, $time',
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Material(
-            color: colors.surface(dark),
-            borderRadius: BorderRadius.circular(5),
-            child: InkWell(
-              onTap: () => _openEditReminder(reminder),
-              borderRadius: BorderRadius.circular(5),
-              child: Container(
-                constraints: BoxConstraints(minHeight: durationHeight),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(5),
-                  border: Border(
-                    left: BorderSide(color: colors.foreground(dark), width: 2),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      time,
-                      maxLines: 1,
-                      overflow: TextOverflow.clip,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.foreground(dark),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    Text(
-                      reminder.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurface,
-                        fontSize: 12,
-                        height: 1.15,
-                      ),
-                    ),
-                    if (isRecurring || isAlarm)
-                      Row(
-                        children: [
-                          if (isRecurring)
-                            Icon(
-                              Icons.repeat_rounded,
-                              size: 9,
-                              color: colors.foreground(dark),
-                            ),
-                          if (isAlarm)
-                            Icon(
-                              Icons.alarm_outlined,
-                              size: 9,
-                              color: colors.foreground(dark),
-                            ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildDayView(BuildContext context, Key key) {
     final theme = Theme.of(context);
-    final localizations = MaterialLocalizations.of(context);
     final occurrences = _occurrencesFor(_selectedDate);
-    final allDayOccurrences = occurrences
-        .where((occurrence) => occurrence.reminder.isAllDay)
-        .toList();
-    final timedLayout = _calendarEngine.overlapLayout(occurrences);
     final count = occurrences.length;
     final countLabel = count == 0
         ? 'No reminders'
@@ -1981,190 +1880,33 @@ class _CalendarScreenState extends State<CalendarScreen>
       key: key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildTimelineDateSelector(context, [_selectedDate], _selectDate),
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                localizations.formatFullDate(_selectedDate),
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                countLabel,
-                key: const ValueKey('calendar-day-reminder-count'),
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (allDayOccurrences.isNotEmpty)
-                Padding(
-                  key: const ValueKey('calendar-day-all-day-list'),
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'All-day',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      for (final occurrence in allDayOccurrences)
-                        _buildDayEventListItem(context, occurrence),
-                    ],
-                  ),
-                ),
-              if (timedLayout.segments.isEmpty && allDayOccurrences.isEmpty)
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      'No reminders',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                Expanded(
-                  child: ListView.separated(
-                    key: const ValueKey('calendar-day-event-list'),
-                    padding: const EdgeInsets.fromLTRB(2, 0, 2, 100),
-                    itemCount: timedLayout.segments.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: 6),
-                    itemBuilder: (context, index) {
-                      final segment = timedLayout.segments[index];
-                      return _buildDayEventListItem(
-                        context,
-                        segment.occurrence,
-                        durationMinutes: segment.durationMinutes,
-                        lane: segment.lane,
-                        laneCount: segment.laneCount,
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDayEventListItem(
-    BuildContext context,
-    CalendarOccurrence occurrence, {
-    int? durationMinutes,
-    int lane = 0,
-    int laneCount = 1,
-  }) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final reminder = occurrence.reminder;
-    final eventColor = CalendarColors.forReminder(reminder.id);
-    final isAllDay = reminder.isAllDay;
-    final isAlarm =
-        reminder.notificationMode ==
-        ReminderNotificationMode.alarmAndNotification;
-    final time = isAllDay
-        ? 'All-day'
-        : MaterialLocalizations.of(context).formatTimeOfDay(
-            TimeOfDay.fromDateTime(occurrence.dateTime),
-            alwaysUse24HourFormat: true,
-          );
-    final effectiveDuration = durationMinutes ?? reminder.durationMinutes;
-    final durationHeight = isAllDay
-        ? 56.0
-        : (effectiveDuration / 60 * 48).clamp(48.0, 192.0).toDouble();
-    final laneInset = laneCount > 1 ? lane * 4.0 : 0.0;
-    final laneEndInset = laneCount > 1 ? (laneCount - lane - 1) * 4.0 : 0.0;
-
-    return Semantics(
-      key: ValueKey(
-        'calendar-day-event-${reminder.id}-${occurrence.dateTime.toIso8601String()}',
-      ),
-      button: true,
-      label: [
-        isAlarm ? 'Alarm' : 'Reminder',
-        time,
-        reminder.title,
-        if (reminder.recurrenceRule.type != RecurrenceType.none) 'repeats',
-      ].join(', '),
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: laneInset,
-          right: laneEndInset,
-          bottom: isAllDay ? 6 : 0,
-        ),
-        child: Material(
-          color: eventColor.surface(dark),
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => _openEditReminder(reminder),
-            child: Container(
-              constraints: BoxConstraints(minHeight: durationHeight),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 52,
-                    child: Text(
-                      time,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: eventColor.foreground(dark),
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Icon(
-                    isAlarm ? Icons.alarm_rounded : Icons.event_note_outlined,
-                    size: 18,
-                    color: eventColor.foreground(dark),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      reminder.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (reminder.recurrenceRule.type != RecurrenceType.none)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8),
-                      child: Semantics(
-                        label: 'Repeats',
-                        child: Icon(
-                          Icons.repeat_rounded,
-                          size: 16,
-                          color: eventColor.foreground(dark),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+          child: Text(
+            countLabel,
+            key: const ValueKey('calendar-day-reminder-count'),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ),
-      ),
+        Expanded(
+          child: occurrences.isEmpty
+              ? const Center(child: Text('No reminders'))
+              : CalendarTimelineGrid(
+                  key: const ValueKey('calendar-day-event-list'),
+                  dates: [_selectedDate],
+                  occurrencesFor: _occurrencesFor,
+                  onReminderTap: _openEditReminder,
+                  clock: widget.clock,
+                  timeAxisWidth: 52,
+                  hourHeight: 60,
+                  columnKeys: const [ValueKey('calendar-day-timeline-column')],
+                  eventKeyPrefix: 'calendar-day-event',
+                ),
+        ),
+      ],
     );
   }
 
@@ -3057,186 +2799,43 @@ class _CalendarScreenState extends State<CalendarScreen>
 
   DateTime _weekStart(DateTime date) =>
       _dateOnly(date).subtract(Duration(days: date.weekday - DateTime.monday));
+}
 
-  Widget _buildEventRow(
-    BuildContext context,
-    CalendarOccurrence occurrence, {
-    bool dense = false,
-    int? durationMinutes,
-    int lane = 0,
-    int laneCount = 1,
-  }) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final eventColor = CalendarColors.forReminder(occurrence.reminder.id);
-    final recurrence = occurrence.reminder.recurrenceRule.type;
-    final description = occurrence.reminder.description;
-    final isAllDay = occurrence.reminder.isAllDay;
-    final time = isAllDay
-        ? 'All-day'
-        : MaterialLocalizations.of(context).formatTimeOfDay(
-            TimeOfDay.fromDateTime(occurrence.dateTime),
-            alwaysUse24HourFormat: true,
-          );
-    final effectiveDuration =
-        durationMinutes ?? occurrence.reminder.durationMinutes;
-    final durationHeight = isAllDay
-        ? 56.0
-        : (effectiveDuration / 60 * 48).clamp(48.0, 192.0).toDouble();
-    final laneInset = laneCount > 1 ? lane * 4.0 : 0.0;
-    final laneEndInset = laneCount > 1 ? (laneCount - lane - 1) * 4.0 : 0.0;
-    return Padding(
-      padding: EdgeInsets.only(
-        left: laneInset,
-        right: laneEndInset,
-        bottom: dense ? 2 : 5,
-      ),
-      child: Material(
-        key: ValueKey(
-          'calendar-reminder-${occurrence.reminder.id}-${occurrence.dateTime.day}',
-        ),
-        color: eventColor.surface(dark),
-        borderRadius: BorderRadius.circular(dense ? 4 : 7),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(dense ? 4 : 7),
-          onTap: () => _openEditReminder(occurrence.reminder),
-          child: Container(
-            constraints: BoxConstraints(minHeight: durationHeight),
-            padding: EdgeInsets.fromLTRB(
-              dense ? 4 : 7,
-              dense ? 2 : 6,
-              2,
-              dense ? 2 : 6,
-            ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: dense ? 39 : 63,
-                  child: Text(
-                    time,
-                    maxLines: 1,
-                    overflow: TextOverflow.clip,
-                    style:
-                        (dense
-                                ? theme.textTheme.labelSmall
-                                : theme.textTheme.labelSmall)
-                            ?.copyWith(
-                              color: eventColor.foreground(dark),
-                              fontSize: dense ? 9 : null,
-                              fontWeight: FontWeight.w800,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                  ),
-                ),
-                if (!dense)
-                  Container(
-                    width: 3,
-                    height: 31,
-                    margin: const EdgeInsets.only(right: 8),
-                    decoration: BoxDecoration(
-                      color: eventColor.foreground(dark),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Tooltip(
-                        message: '${occurrence.reminder.title}, $time',
-                        child: Text(
-                          occurrence.reminder.title,
-                          maxLines: dense ? 2 : 3,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              (dense
-                                      ? theme.textTheme.labelSmall
-                                      : theme.textTheme.bodyMedium)
-                                  ?.copyWith(
-                                    fontSize: dense ? 10 : null,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                        ),
-                      ),
-                      if (!dense &&
-                          description != null &&
-                          description.trim().isNotEmpty)
-                        Text(
-                          description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                if (recurrence != RecurrenceType.none)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: dense ? 1 : 3),
-                    child: Semantics(
-                      label: 'Repeats',
-                      child: Icon(
-                        Icons.repeat,
-                        size: dense ? 10 : 15,
-                        color: eventColor.foreground(dark),
-                      ),
-                    ),
-                  ),
-                if (occurrence.reminder.notificationMode ==
-                    ReminderNotificationMode.alarmAndNotification)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: dense ? 1 : 3),
-                    child: Semantics(
-                      label: 'Alarm',
-                      child: Icon(
-                        Icons.alarm,
-                        size: dense ? 10 : 15,
-                        color: eventColor.foreground(dark),
-                      ),
-                    ),
-                  ),
-                if (!dense)
-                  PopupMenuButton<String>(
-                    tooltip: 'More actions for ${occurrence.reminder.title}',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 34,
-                      minHeight: 34,
-                    ),
-                    iconSize: 17,
-                    onSelected: (action) {
-                      if (action == 'edit') {
-                        _openEditReminder(occurrence.reminder);
-                      } else if (action == 'delete') {
-                        _deleteReminder(occurrence.reminder);
-                      }
-                    },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem<String>(
-                        value: 'edit',
-                        child: ListTile(
-                          leading: Icon(Icons.edit_outlined),
-                          title: Text('Edit'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'delete',
-                        child: ListTile(
-                          leading: Icon(Icons.delete_outline),
-                          title: Text('Delete'),
-                          contentPadding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
+class _CalendarFab extends StatefulWidget {
+  const _CalendarFab({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  State<_CalendarFab> createState() => _CalendarFabState();
+}
+
+class _CalendarFabState extends State<_CalendarFab> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) {
+        if (MediaQuery.disableAnimationsOf(context)) {
+          return;
+        }
+        setState(() => _pressed = true);
+      },
+      onTapCancel: () => setState(() => _pressed = false),
+      onTapUp: (_) => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.94 : 1,
+        duration: AppMotion.resolve(context, AppMotion.micro),
+        curve: AppMotion.enter,
+        child: FloatingActionButton(
+          heroTag: 'calendar-add-reminder',
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
           ),
+          onPressed: widget.onPressed,
+          tooltip: 'Add reminder for selected date',
+          child: const Icon(Icons.add_rounded, size: 30),
         ),
       ),
     );

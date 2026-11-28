@@ -255,6 +255,15 @@ The calendar view mode is one of:
 - **3 Days**: three-day timeline.
 - **Day**: single-day timeline.
 
+Schedule uses a fixed date rail and scrollable reminder cards. Day, 3 Day, and Week use the shared hourly timeline grid:
+
+- All-day reminders appear in a separate top band.
+- Timed reminders use their actual start position and duration height.
+- Overlapping timed reminders use separate horizontal lanes.
+- The current-time marker appears on today's date.
+- 24-hour labels and quarter-hour grid lines remain readable in compact layouts.
+- View changes use directional fade/slide, period swipes follow the finger and spring back, and the FAB has press-scale feedback.
+
 The default view is set in Settings under "Calendar".
 
 ### Navigation

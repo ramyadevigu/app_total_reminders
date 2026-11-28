@@ -106,6 +106,29 @@ void main() {
     expect(layout.segments.map((segment) => segment.lane).toSet(), {0, 1, 2});
   });
 
+  test('preserves event position and duration for timeline placement', () {
+    final first = reminder(
+      id: 'first',
+      dateTime: DateTime(2026, 9, 28, 9, 15),
+      durationMinutes: 90,
+    );
+    final second = reminder(
+      id: 'second',
+      dateTime: DateTime(2026, 9, 28, 10, 30),
+      durationMinutes: 45,
+    );
+
+    final layout = engine.overlapLayout([
+      CalendarOccurrence(reminder: first, dateTime: first.dateTime),
+      CalendarOccurrence(reminder: second, dateTime: second.dateTime),
+    ]);
+
+    expect(layout.segments[0].startMinute, 9 * 60 + 15);
+    expect(layout.segments[0].durationMinutes, 90);
+    expect(layout.segments[1].startMinute, 10 * 60 + 30);
+    expect(layout.segments[1].durationMinutes, 45);
+  });
+
   test('keeps null timezone semantics without a local fallback', () {
     final utc = DateTime.utc(2026, 1, 15, 12, 30);
 
